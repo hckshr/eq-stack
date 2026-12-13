@@ -1,0 +1,9 @@
+{
+  // Static-assets Worker. `npx wrangler deploy` publishes ./dist
+  // to eq-stack.hckshr.workers.dev (worker name + account subdomain).
+  "name": "eq-stack",
+  "compatibility_date": "2026-01-01",
+  "assets": {
+    "directory": "./dist"
+  }
+}

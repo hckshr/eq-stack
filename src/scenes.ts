@@ -1,0 +1,159 @@
+import { cloneScene, emptyBands, type EqState, type SavedRig, type Scene } from './types'
+
+const STORAGE_KEY = 'eq-stack.v1'
+
+function eq(enabled: boolean, gain: number, level: number, bands: number[]): EqState {
+  return { enabled, gain, level, bands: [...bands] }
+}
+
+/**
+ * Six factory programs aimed at using graphic EQs as boosts and overdrives.
+ * Bank 1 is scenes 0–2 (footswitches A B C). Bank 2 is scenes 3–5.
+ * Fat Neck Push is stored with the blocks swapped so order is part of the preset.
+ */
+const FACTORY: Scene[] = [
+  {
+    name: 'Clean Sparkle Boost',
+    order: '1>2',
+    eq1: eq(true, 1, 5, [0, 0, -1.5, 0, 2, 4, 3]),
+    eq2: eq(false, 2, 0, [0, 0.5, 1, 2, 1.5, 0.5, 0]),
+  },
+  {
+    name: 'Mid-Hump OD',
+    order: '1>2',
+    eq1: eq(true, 6, 1, [-4, -2, 1.5, 6, 4.5, 1, -2.5]),
+    eq2: eq(true, 2.5, 0, [-1.5, 0, 1, 2.5, 2, 1.5, 0]),
+  },
+  {
+    name: 'Stacked Lead',
+    order: '1>2',
+    eq1: eq(true, 7, 1.5, [-3, -1, 2.5, 5, 4, 2, 0]),
+    eq2: eq(true, 5.5, 2.5, [-2, 0, 1.5, 3.5, 4.5, 3, 1]),
+  },
+  {
+    name: 'Fat Neck Push',
+    order: '2>1',
+    eq1: eq(true, 3.5, 3, [6, 4.5, 2.5, 0.5, 0, -1, -2]),
+    eq2: eq(true, 2, 1.5, [3, 2.5, 1.5, 0, 0.5, 0, -1]),
+  },
+  {
+    name: 'Scooped Crunch',
+    order: '1>2',
+    eq1: eq(true, 6.5, 0, [5, 3, -1.5, -6, -4, 2, 5]),
+    eq2: eq(true, 4, 1.5, [2, 1, -1, -3, -1.5, 3, 4]),
+  },
+  {
+    name: 'Flat Unity',
+    order: '1>2',
+    eq1: eq(true, 0, 0, emptyBands()),
+    eq2: eq(true, 0, 0, emptyBands()),
+  },
+]
+
+export function createFactoryScenes(): Scene[] {
+  return FACTORY.map((scene) => cloneScene(scene))
+}
+
+export function scenesFingerprint(scenes: Scene[]): string {
+  return JSON.stringify(scenes.map(normalizeScene))
+}
+
+function normalizeScene(scene: Scene): Scene {
+  return {
+    name: scene.name,
+    order: scene.order,
+    eq1: {
+      enabled: scene.eq1.enabled,
+      gain: scene.eq1.gain,
+      level: scene.eq1.level,
+      bands: [...scene.eq1.bands],
+    },
+    eq2: {
+      enabled: scene.eq2.enabled,
+      gain: scene.eq2.gain,
+      level: scene.eq2.level,
+      bands: [...scene.eq2.bands],
+    },
+  }
+}
+
+function isEq(value: unknown): value is EqState {
+  if (!value || typeof value !== 'object') return false
+  const eqState = value as EqState
+  return (
+    typeof eqState.enabled === 'boolean' &&
+    typeof eqState.gain === 'number' &&
+    eqState.gain >= 0 &&
+    eqState.gain <= 10 &&
+    typeof eqState.level === 'number' &&
+    eqState.level >= -15 &&
+    eqState.level <= 15 &&
+    Array.isArray(eqState.bands) &&
+    eqState.bands.length === 7 &&
+    eqState.bands.every((band) => typeof band === 'number' && band >= -15 && band <= 15)
+  )
+}
+
+function isScene(value: unknown): value is Scene {
+  if (!value || typeof value !== 'object') return false
+  const scene = value as Scene
+  return (
+    typeof scene.name === 'string' &&
+    (scene.order === '1>2' || scene.order === '2>1') &&
+    isEq(scene.eq1) &&
+    isEq(scene.eq2)
+  )
+}
+
+function cleanName(name: string, fallback: string): string {
+  const trimmed = name.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40)
+  return trimmed || fallback
+}
+
+export function loadRig(): SavedRig | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (!raw) return null
+    const data = JSON.parse(raw) as Partial<SavedRig> & { v?: number }
+    if (!Array.isArray(data.scenes) || data.scenes.length !== 6) return null
+    if (!data.scenes.every(isScene)) return null
+    const factory = createFactoryScenes()
+    const scenes = data.scenes.map((scene, index) => ({
+      ...normalizeScene(scene),
+      name: cleanName(scene.name, factory[index].name),
+    }))
+    const active = data.active
+    const focus = data.focus
+    const param = data.param
+    const mode = data.mode
+    const view = data.view
+    if (typeof active !== 'number' || active < 0 || active > 5) return null
+    if (focus !== 1 && focus !== 2) return null
+    if (typeof param !== 'number' || param < 0 || param > 8) return null
+    if (mode !== 'scene' && mode !== 'stomp') return null
+    if (view !== 'focus' && view !== 'stack') return null
+    if (typeof data.amp !== 'boolean') return null
+    return { scenes, active, focus, param, mode, view, amp: data.amp }
+  } catch {
+    return null
+  }
+}
+
+export function saveRig(rig: SavedRig): boolean {
+  try {
+    const payload = {
+      v: 1,
+      scenes: rig.scenes.map(normalizeScene),
+      active: rig.active,
+      focus: rig.focus,
+      param: rig.param,
+      mode: rig.mode,
+      view: rig.view,
+      amp: rig.amp,
+    }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
+    return true
+  } catch {
+    return false
+  }
+}
