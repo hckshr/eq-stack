@@ -61,6 +61,15 @@ export function driveMakeup(drive: number): number {
   return Math.pow(Math.max(drive, 1e-4), -0.18)
 }
 
+/**
+ * Extra gain into the clipper while a footswitch is held.
+ * 0 is unity. 1 (the default boost) is a small shove. 4 is obvious.
+ */
+export function boostPush(amount: number): number {
+  const t = Math.min(4, Math.max(0, amount))
+  return 1 + 0.35 * t
+}
+
 export function dbToGain(db: number): number {
   return Math.pow(10, db / 20)
 }

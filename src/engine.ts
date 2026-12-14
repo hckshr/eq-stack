@@ -1,4 +1,4 @@
-import { ampSample, dbToGain, driveGain, driveMakeup, makeCurve, safetySample, shapeSample } from './dsp'
+import { ampSample, boostPush, dbToGain, driveGain, driveMakeup, makeCurve, safetySample, shapeSample } from './dsp'
 import { BAND_Q, BANDS, type EqState, type Order } from './types'
 
 export interface EngineSnapshot {
@@ -6,15 +6,23 @@ export interface EngineSnapshot {
   amp: boolean
   eq1: EqState
   eq2: EqState
+  /** Master output trim in dB, before the momentary boost add. */
+  outputDb: number
+  boostActive: boolean
+  boostLevel: number
+  boostGain: number
 }
 
 interface EqBlock {
   input: GainNode
+  dry: GainNode
   drive: GainNode
+  push: GainNode
   shaper: WaveShaperNode
   makeup: GainNode
   bands: BiquadFilterNode[]
   level: GainNode
+  wet: GainNode
   output: GainNode
   enabled: boolean
 }
@@ -24,19 +32,29 @@ interface AmpBlock {
   output: GainNode
 }
 
-const TAU = 0.012
+/** Scene parameter moves. Long enough that a 12 dB jump doesn't click. */
+const GLIDE = 0.04
+/** Hold-boost swell. */
+const BOOST_GLIDE = 0.05
+/** Bypass and order/amp blends. */
+const MIX_GLIDE = 0.02
 
 /**
- * Pedal signal chain, built once per AudioContext:
+ * Pedal signal chain, built once per AudioContext and never rewired while
+ * audio is running:
  *
  *   source → input meter
- *     → EQ A → EQ B          (order is 1→2 or 2→1; a bypassed EQ is a wire)
- *     → optional amp + cab
+ *     → forward chain (EQ 1 → EQ 2)  ─┐
+ *     → reverse chain (EQ 2 → EQ 1)  ─┴─ order crossfade
+ *     → amp crossfade (preamp + cab, or a wire)
+ *     → output level (trim + hold boost)
  *     → output meter → safety clip → speakers
  *
- * Each EQ block is:
- *   Gain (drive) → asymmetric tanh WaveShaper (4× oversample)
- *     → 7 peaking bands → Level (dB)
+ * Each EQ is a dry/wet crossfade: drive → asymmetric tanh (4× oversample)
+ * → 7 peaking bands → level, or a wire when bypassed. Both orders stay
+ * connected; silent paths sit at gain 0. Scene, stomp, boost, and mode
+ * changes only ramp AudioParams, so the test loop is not stopped or
+ * reconnected.
  *
  * The microphone, when recording, is never attached to this graph.
  */
@@ -46,12 +64,19 @@ export class PedalEngine {
   private inputTrim: GainNode | null = null
   private inAnalyser: AnalyserNode | null = null
   private outAnalyser: AnalyserNode | null = null
-  private eq1: EqBlock | null = null
-  private eq2: EqBlock | null = null
-  private amp: AmpBlock | null = null
+  private fwd1: EqBlock | null = null
+  private fwd2: EqBlock | null = null
+  private rev2: EqBlock | null = null
+  private rev1: EqBlock | null = null
+  private sendFwd: GainNode | null = null
+  private sendRev: GainNode | null = null
+  private ampSend: GainNode | null = null
+  private ampBypass: GainNode | null = null
+  private outputLevel: GainNode | null = null
   private source: AudioBufferSourceNode | null = null
   private buffer: AudioBuffer | null = null
   private playing = false
+  private primed = false
   private inHold = -96
   private outHold = -96
   private inFrame: Float32Array<ArrayBuffer> | null = null
@@ -77,11 +102,10 @@ export class PedalEngine {
     return this.ctx?.state === 'running'
   }
 
-  sync(snapshot: EngineSnapshot, structural: boolean): void {
+  sync(snapshot: EngineSnapshot): void {
     this.snapshot = snapshot
-    if (!this.ctx || !this.eq1 || !this.eq2) return
-    this.applyParams(snapshot)
-    if (structural) this.route(snapshot)
+    if (!this.ready()) return
+    this.applyAll(snapshot, false)
   }
 
   ensure(): AudioContext {
@@ -108,7 +132,42 @@ export class PedalEngine {
     const master = ctx.createGain()
     master.gain.value = 0.9
 
+    const post = ctx.createGain()
+    const sendFwd = ctx.createGain()
+    const sendRev = ctx.createGain()
+    const ampSend = ctx.createGain()
+    const ampBypass = ctx.createGain()
+    const outputLevel = ctx.createGain()
+    sendFwd.gain.value = 1
+    sendRev.gain.value = 0
+    ampBypass.gain.value = 1
+    ampSend.gain.value = 0
+    outputLevel.gain.value = 1
+
+    const fwd1 = buildEq(ctx, curve)
+    const fwd2 = buildEq(ctx, curve)
+    const rev2 = buildEq(ctx, curve)
+    const rev1 = buildEq(ctx, curve)
+    const amp = buildAmp(ctx, ampCurve)
+
     inputTrim.connect(inAnalyser)
+    inAnalyser.connect(fwd1.input)
+    fwd1.output.connect(fwd2.input)
+    fwd2.output.connect(sendFwd)
+    sendFwd.connect(post)
+
+    inAnalyser.connect(rev2.input)
+    rev2.output.connect(rev1.input)
+    rev1.output.connect(sendRev)
+    sendRev.connect(post)
+
+    post.connect(ampBypass)
+    ampBypass.connect(outputLevel)
+    post.connect(amp.input)
+    amp.output.connect(ampSend)
+    ampSend.connect(outputLevel)
+
+    outputLevel.connect(outAnalyser)
     outAnalyser.connect(safetyNode)
     safetyNode.connect(master)
     master.connect(ctx.destination)
@@ -118,15 +177,16 @@ export class PedalEngine {
     this.outAnalyser = outAnalyser
     this.inFrame = new Float32Array(inAnalyser.fftSize)
     this.outFrame = new Float32Array(outAnalyser.fftSize)
-    this.eq1 = buildEq(ctx, curve)
-    this.eq2 = buildEq(ctx, curve)
-    this.amp = buildAmp(ctx, ampCurve)
-    wireBypass(this.eq1)
-    wireBypass(this.eq2)
-    if (this.snapshot) {
-      this.applyParams(this.snapshot)
-      this.route(this.snapshot)
-    }
+    this.fwd1 = fwd1
+    this.fwd2 = fwd2
+    this.rev2 = rev2
+    this.rev1 = rev1
+    this.sendFwd = sendFwd
+    this.sendRev = sendRev
+    this.ampSend = ampSend
+    this.ampBypass = ampBypass
+    this.outputLevel = outputLevel
+    if (this.snapshot) this.applyAll(this.snapshot, true)
     void ctx.resume()
     return ctx
   }
@@ -256,27 +316,31 @@ export class PedalEngine {
     this.stopRec?.()
   }
 
-  private applyParams(snapshot: EngineSnapshot): void {
-    if (!this.ctx || !this.eq1 || !this.eq2) return
-    applyEq(this.ctx, this.eq1, snapshot.eq1)
-    applyEq(this.ctx, this.eq2, snapshot.eq2)
+  private ready(): boolean {
+    return Boolean(this.ctx && this.fwd1 && this.fwd2 && this.rev1 && this.rev2 && this.outputLevel)
   }
 
-  private route(snapshot: EngineSnapshot): void {
-    if (!this.inAnalyser || !this.outAnalyser || !this.eq1 || !this.eq2 || !this.amp) return
-    safeDisconnect(this.inAnalyser)
-    safeDisconnect(this.eq1.output)
-    safeDisconnect(this.eq2.output)
-    safeDisconnect(this.amp.output)
-    const [first, second] = snapshot.order === '1>2' ? [this.eq1, this.eq2] : [this.eq2, this.eq1]
-    this.inAnalyser.connect(first.input)
-    first.output.connect(second.input)
-    if (snapshot.amp) {
-      second.output.connect(this.amp.input)
-      this.amp.output.connect(this.outAnalyser)
-    } else {
-      second.output.connect(this.outAnalyser)
-    }
+  private applyAll(snapshot: EngineSnapshot, forceInstant: boolean): void {
+    if (!this.ctx || !this.fwd1 || !this.fwd2 || !this.rev1 || !this.rev2) return
+    if (!this.sendFwd || !this.sendRev || !this.ampSend || !this.ampBypass || !this.outputLevel) return
+    const instant = forceInstant || !this.primed
+    this.primed = true
+    const time = this.ctx.currentTime
+    const push = boostPush(snapshot.boostActive ? snapshot.boostGain : 0)
+    applyEq(this.fwd1, snapshot.eq1, push, time, instant)
+    applyEq(this.rev1, snapshot.eq1, push, time, instant)
+    applyEq(this.fwd2, snapshot.eq2, push, time, instant)
+    applyEq(this.rev2, snapshot.eq2, push, time, instant)
+
+    const mix = instant ? 0 : MIX_GLIDE
+    setParam(this.sendFwd.gain, snapshot.order === '1>2' ? 1 : 0, time, mix)
+    setParam(this.sendRev.gain, snapshot.order === '2>1' ? 1 : 0, time, mix)
+    setParam(this.ampSend.gain, snapshot.amp ? 1 : 0, time, mix)
+    setParam(this.ampBypass.gain, snapshot.amp ? 0 : 1, time, mix)
+
+    const heard = snapshot.outputDb + (snapshot.boostActive ? snapshot.boostLevel : 0)
+    const levelGlide = instant ? 0 : snapshot.boostActive ? BOOST_GLIDE : GLIDE
+    setParam(this.outputLevel.gain, dbToGain(heard), time, levelGlide)
   }
 
   private startSource(): void {
@@ -305,7 +369,9 @@ export class PedalEngine {
 
 function buildEq(ctx: AudioContext, curve: Float32Array<ArrayBuffer>): EqBlock {
   const input = ctx.createGain()
+  const dry = ctx.createGain()
   const drive = ctx.createGain()
+  const push = ctx.createGain()
   const shaper = ctx.createWaveShaper()
   shaper.curve = curve
   shaper.oversample = '4x'
@@ -319,43 +385,56 @@ function buildEq(ctx: AudioContext, curve: Float32Array<ArrayBuffer>): EqBlock {
     return filter
   })
   const level = ctx.createGain()
+  const wet = ctx.createGain()
   const output = ctx.createGain()
-  drive.connect(shaper)
+
+  dry.gain.value = 1
+  wet.gain.value = 0
+  push.gain.value = 1
+
+  input.connect(dry)
+  dry.connect(output)
+  input.connect(drive)
+  drive.connect(push)
+  push.connect(shaper)
   shaper.connect(makeup)
   makeup.connect(bands[0])
   for (let i = 0; i < bands.length - 1; i++) bands[i].connect(bands[i + 1])
   bands[bands.length - 1].connect(level)
-  return { input, drive, shaper, makeup, bands, level, output, enabled: false }
+  level.connect(wet)
+  wet.connect(output)
+
+  return { input, dry, drive, push, shaper, makeup, bands, level, wet, output, enabled: false }
 }
 
-function wireBypass(eq: EqBlock): void {
-  eq.input.connect(eq.output)
-  eq.enabled = false
-}
-
-function setEnabled(eq: EqBlock, on: boolean): void {
-  if (eq.enabled === on) return
-  eq.enabled = on
-  safeDisconnect(eq.input)
-  safeDisconnect(eq.level)
-  if (on) {
-    eq.input.connect(eq.drive)
-    eq.level.connect(eq.output)
-  } else {
-    eq.input.connect(eq.output)
+function applyEq(eq: EqBlock, state: EqState, push: number, time: number, instant: boolean): void {
+  const glide = instant ? 0 : GLIDE
+  const drive = driveGain(state.gain)
+  setParam(eq.drive.gain, drive, time, glide)
+  setParam(eq.makeup.gain, driveMakeup(drive), time, glide)
+  setParam(eq.push.gain, push, time, instant ? 0 : BOOST_GLIDE)
+  state.bands.forEach((db, index) => {
+    setParam(eq.bands[index].gain, db, time, glide)
+  })
+  setParam(eq.level.gain, dbToGain(state.level), time, glide)
+  if (instant || eq.enabled !== state.enabled) {
+    eq.enabled = state.enabled
+    const mix = instant ? 0 : MIX_GLIDE
+    setParam(eq.dry.gain, state.enabled ? 0 : 1, time, mix)
+    setParam(eq.wet.gain, state.enabled ? 1 : 0, time, mix)
   }
 }
 
-function applyEq(ctx: AudioContext, eq: EqBlock, state: EqState): void {
-  const time = ctx.currentTime
-  const drive = driveGain(state.gain)
-  eq.drive.gain.setTargetAtTime(drive, time, TAU)
-  eq.makeup.gain.setTargetAtTime(driveMakeup(drive), time, TAU)
-  state.bands.forEach((db, index) => {
-    eq.bands[index].gain.setTargetAtTime(db, time, TAU)
-  })
-  eq.level.gain.setTargetAtTime(dbToGain(state.level), time, TAU)
-  setEnabled(eq, state.enabled)
+function setParam(param: AudioParam, target: number, time: number, seconds: number): void {
+  // Read before cancel. Some browsers snap `.value` to the ramp's end on cancel.
+  const current = param.value
+  param.cancelScheduledValues(time)
+  if (seconds <= 0 || Math.abs(current - target) < 1e-3) {
+    param.setValueAtTime(target, time)
+    return
+  }
+  param.setValueAtTime(current, time)
+  param.linearRampToValueAtTime(target, time + seconds)
 }
 
 function buildAmp(ctx: AudioContext, curve: Float32Array<ArrayBuffer>): AmpBlock {
@@ -404,14 +483,6 @@ function resample(samples: Float32Array, fromRate: number, toRate: number): Floa
     out[i] = a + (b - a) * frac
   }
   return out
-}
-
-function safeDisconnect(node: AudioNode): void {
-  try {
-    node.disconnect()
-  } catch {
-    // Nothing was connected yet.
-  }
 }
 
 function biquad(

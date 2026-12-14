@@ -14,7 +14,21 @@ export const PARAM_COUNT = 9
 export type Order = '1>2' | '2>1'
 export type FootMode = 'scene' | 'stomp'
 export type ViewMode = 'focus' | 'stack'
+export type UiMode = 'play' | 'edit'
 export type FocusEq = 1 | 2
+
+/** Master output trim, in dB. */
+export const OUTPUT_MIN = -15
+export const OUTPUT_MAX = 15
+export const DEFAULT_OUTPUT = 0
+
+/** Momentary hold-boost. Level is dB added at the output. Gain is extra drive. */
+export const BOOST_LEVEL_MIN = 0
+export const BOOST_LEVEL_MAX = 12
+export const BOOST_GAIN_MIN = 0
+export const BOOST_GAIN_MAX = 4
+export const DEFAULT_BOOST_LEVEL = 3
+export const DEFAULT_BOOST_GAIN = 1
 export type LoopId = 'clean' | 'blues' | 'chug' | 'lead'
 export type ParamKind = 'gain' | 'band' | 'level'
 
@@ -55,6 +69,12 @@ export interface SavedRig {
   mode: FootMode
   view: ViewMode
   amp: boolean
+  /** Master output trim in dB. Older saves omit this; loaders default it. */
+  output: number
+  /** Hold-boost output add, in dB. */
+  boostLevel: number
+  /** Hold-boost drive add, on the same 0–10-style scale as EQ gain, capped lower. */
+  boostGain: number
 }
 
 export interface Transport {
