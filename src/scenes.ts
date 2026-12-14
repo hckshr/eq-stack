@@ -1,4 +1,21 @@
-import { cloneScene, emptyBands, type EqState, type SavedRig, type Scene } from './types'
+import {
+  BOOST_GAIN_MAX,
+  BOOST_GAIN_MIN,
+  BOOST_LEVEL_MAX,
+  BOOST_LEVEL_MIN,
+  DEFAULT_BOOST_GAIN,
+  DEFAULT_BOOST_LEVEL,
+  DEFAULT_OUTPUT,
+  OUTPUT_MAX,
+  OUTPUT_MIN,
+  clamp,
+  cloneScene,
+  emptyBands,
+  roundTo,
+  type EqState,
+  type SavedRig,
+  type Scene,
+} from './types'
 
 const STORAGE_KEY = 'eq-stack.v1'
 
@@ -133,10 +150,27 @@ export function loadRig(): SavedRig | null {
     if (mode !== 'scene' && mode !== 'stomp') return null
     if (view !== 'focus' && view !== 'stack') return null
     if (typeof data.amp !== 'boolean') return null
-    return { scenes, active, focus, param, mode, view, amp: data.amp }
+    return {
+      scenes,
+      active,
+      focus,
+      param,
+      mode,
+      view,
+      amp: data.amp,
+      output: readScaled(data.output, OUTPUT_MIN, OUTPUT_MAX, DEFAULT_OUTPUT),
+      boostLevel: readScaled(data.boostLevel, BOOST_LEVEL_MIN, BOOST_LEVEL_MAX, DEFAULT_BOOST_LEVEL),
+      boostGain: readScaled(data.boostGain, BOOST_GAIN_MIN, BOOST_GAIN_MAX, DEFAULT_BOOST_GAIN),
+    }
   } catch {
     return null
   }
+}
+
+/** Optional rig fields from older saves. Invalid values fall back instead of rejecting the rig. */
+function readScaled(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return clamp(roundTo(value, 0.5), min, max)
 }
 
 export function saveRig(rig: SavedRig): boolean {
@@ -150,6 +184,9 @@ export function saveRig(rig: SavedRig): boolean {
       mode: rig.mode,
       view: rig.view,
       amp: rig.amp,
+      output: rig.output,
+      boostLevel: rig.boostLevel,
+      boostGain: rig.boostGain,
     }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
     return true

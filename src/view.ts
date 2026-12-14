@@ -1,19 +1,28 @@
-import type { EqState, FocusEq, FootMode, LoopId, Order, ViewMode } from './types'
+import type { EqState, FocusEq, FootMode, LoopId, Order, UiMode, ViewMode } from './types'
 import { LOOP_INFO } from './types'
 import { bandAt, drawViz } from './viz'
 
+/** Release before this and the footswitch taps. Hold past it and boost engages. */
+export const STOMP_HOLD_MS = 320
+const EDIT_HOLD_MS = 520
+const CHARGE_DELAY_MS = 100
+
 export interface StompModel {
   caption: string
-  detail: string
   lit: boolean
+  held: boolean
   aria: string
 }
 
 export interface ViewModel {
+  ui: UiMode
   sceneName: string
+  sceneIndex: number
   scenePos: string
+  banner: string
   status: string
   order: Order
+  orderLabel: string
   focus: FocusEq
   eq1: EqState
   eq2: EqState
@@ -29,6 +38,7 @@ export interface ViewModel {
   confirm: 'overwrite' | 'factory' | null
   stomps: StompModel[]
   hint: string
+  keys: string
   inputLabel: string
   loop: LoopId | 'take'
   playing: boolean
@@ -36,6 +46,11 @@ export interface ViewModel {
   takeReady: boolean
   sampleRate: number
   power: boolean
+  boosting: boolean
+  outputText: string
+  outputBaseText: string
+  boostLevelText: string
+  boostGainText: string
 }
 
 export interface Actions {
@@ -52,6 +67,14 @@ export interface Actions {
   setMode: (mode: FootMode) => void
   bank: () => void
   foot: (index: 0 | 1 | 2) => void
+  boostDown: (index: 0 | 1 | 2) => void
+  boostUp: (index: 0 | 1 | 2) => void
+  setUi: (ui: UiMode) => void
+  editHint: () => void
+  nudgeOutput: (dir: -1 | 1) => void
+  resetOutput: () => void
+  nudgeBoost: (which: 'level' | 'gain', dir: -1 | 1) => void
+  resetBoost: (which: 'level' | 'gain') => void
   save: () => void
   overwrite: () => void
   factory: () => void
@@ -65,11 +88,33 @@ export interface View {
   setMeters: (inDb: number, outDb: number) => void
   setStatus: (text: string) => void
   flashStomp: (index: number) => void
+  flashScene: () => void
+  setKeyDown: (index: number, down: boolean) => void
+  clearKeyHolds: () => void
 }
 
 export function mount(root: HTMLElement, actions: Actions): View {
   root.innerHTML = SHELL
+  const pedal = must<HTMLElement>('pedal')
   const viz = must<HTMLCanvasElement>('viz')
+  const playPanel = must<HTMLElement>('play-panel')
+  const editPanel = must<HTMLElement>('edit-panel')
+  const playOled = must<HTMLElement>('play-oled')
+  const editOled = must<HTMLElement>('edit-oled')
+  const playScene = must<HTMLElement>('play-scene')
+  const playBank = must<HTMLElement>('play-bank')
+  const playMode = must<HTMLElement>('play-mode')
+  const playClip = must<HTMLElement>('play-clip')
+  const led1 = must<HTMLElement>('led-1')
+  const led2 = must<HTMLElement>('led-2')
+  const led1State = must<HTMLElement>('led-1-state')
+  const led2State = must<HTMLElement>('led-2-state')
+  const orderMark = must<HTMLElement>('order-mark')
+  const outValue = must<HTMLElement>('out-value')
+  const outKicker = must<HTMLElement>('out-kicker')
+  const heroBase = must<HTMLElement>('hero-base')
+  const editHold = must<HTMLButtonElement>('edit-hold')
+  const editLabel = must<HTMLElement>('edit-label')
   const sceneName = must<HTMLElement>('scene-name')
   const scenePos = must<HTMLElement>('scene-pos')
   const status = must<HTMLElement>('status')
@@ -90,6 +135,9 @@ export function mount(root: HTMLElement, actions: Actions): View {
   const modeScene = must<HTMLButtonElement>('mode-scene')
   const modeStomp = must<HTMLButtonElement>('mode-stomp')
   const bankBtn = must<HTMLButtonElement>('bank')
+  const masterValue = must<HTMLElement>('master-value')
+  const boostLvlValue = must<HTMLElement>('boost-lvl-value')
+  const boostGainValue = must<HTMLElement>('boost-gain-value')
   const saveBtn = must<HTMLButtonElement>('save')
   const overwriteBtn = must<HTMLButtonElement>('overwrite')
   const factoryBtn = must<HTMLButtonElement>('factory')
@@ -97,11 +145,14 @@ export function mount(root: HTMLElement, actions: Actions): View {
   const recBtn = must<HTMLButtonElement>('rec')
   const inputLabel = must<HTMLElement>('input-label')
   const hint = must<HTMLElement>('hint')
+  const keys = must<HTMLElement>('keys')
   const power = must<HTMLElement>('power')
   const inCover = must<HTMLElement>('in-cover')
   const outCover = must<HTMLElement>('out-cover')
+  const playOutCover = must<HTMLElement>('play-out-cover')
   const inDb = must<HTMLElement>('in-db')
   const outDb = must<HTMLElement>('out-db')
+  const playOutDb = must<HTMLElement>('play-out-db')
   const takeBtn = must<HTMLButtonElement>('loop-take')
 
   bindTap(must('prev'), () => actions.cycleParam(-1))
@@ -120,26 +171,42 @@ export function mount(root: HTMLElement, actions: Actions): View {
   bindTap(modeScene, () => actions.setMode('scene'))
   bindTap(modeStomp, () => actions.setMode('stomp'))
   bindTap(bankBtn, () => actions.bank())
+  bindHold(must('master-minus'), () => actions.nudgeOutput(-1))
+  bindHold(must('master-plus'), () => actions.nudgeOutput(1))
+  bindTap(must('master-zero'), () => actions.resetOutput())
+  bindHold(must('boost-lvl-minus'), () => actions.nudgeBoost('level', -1))
+  bindHold(must('boost-lvl-plus'), () => actions.nudgeBoost('level', 1))
+  bindTap(must('boost-lvl-zero'), () => actions.resetBoost('level'))
+  bindHold(must('boost-gain-minus'), () => actions.nudgeBoost('gain', -1))
+  bindHold(must('boost-gain-plus'), () => actions.nudgeBoost('gain', 1))
+  bindTap(must('boost-gain-zero'), () => actions.resetBoost('gain'))
   bindTap(saveBtn, () => actions.save())
   bindTap(overwriteBtn, () => actions.overwrite())
   bindTap(factoryBtn, () => actions.factory())
   bindTap(playBtn, () => actions.play())
   bindTap(recBtn, () => actions.rec())
+  bindTap(must('back-play'), () => actions.setUi('play'))
   bindTap(badge0, () => actions.toggleEq(eqOf(badge0)))
   bindTap(badge1, () => actions.toggleEq(eqOf(badge1)))
+  bindHold(must('out-minus'), () => actions.nudgeOutput(-1))
+  bindHold(must('out-plus'), () => actions.nudgeOutput(1))
 
   for (const info of LOOP_INFO) {
     bindTap(must(`loop-${info.id}`), () => actions.selectLoop(info.id))
   }
   bindTap(takeBtn, () => actions.selectLoop('take'))
 
+  editHold.style.setProperty('--hold', `${EDIT_HOLD_MS}ms`)
+  bindModeButton(editHold)
+
+  const keyCharge = [0, 0, 0]
   const stomps = [0, 1, 2].map((index) => {
     const button = must<HTMLButtonElement>(`stomp-${index}`)
-    bindTap(button, () => actions.foot(index as 0 | 1 | 2))
+    button.style.setProperty('--hold', `${STOMP_HOLD_MS}ms`)
+    bindStomp(button, index as 0 | 1 | 2)
     return {
       button,
       caption: must<HTMLElement>(`stomp-caption-${index}`),
-      detail: must<HTMLElement>(`stomp-detail-${index}`),
       col: button.closest('.stomp-col') as HTMLElement,
     }
   })
@@ -153,12 +220,40 @@ export function mount(root: HTMLElement, actions: Actions): View {
 
   let model: ViewModel | null = null
   const resize = new ResizeObserver(() => {
-    if (model) drawViz(viz, toViz(model))
+    if (model?.ui === 'edit') drawViz(viz, toViz(model))
   })
   resize.observe(viz)
 
   function render(next: ViewModel): void {
     model = next
+    const editing = next.ui === 'edit'
+    pedal.classList.toggle('is-play', !editing)
+    pedal.classList.toggle('is-edit', editing)
+    pedal.dataset.ui = next.ui
+    pedal.dataset.scene = String(next.sceneIndex)
+    pedal.dataset.mode = next.mode
+    pedal.dataset.boosting = String(next.boosting)
+    playPanel.hidden = editing
+    editPanel.hidden = !editing
+
+    editLabel.textContent = editing ? 'PLAY' : 'HOLD EDIT'
+    editHold.setAttribute('aria-label', editing ? 'Back to play' : 'Hold to edit')
+    editHold.classList.toggle('is-back', editing)
+
+    playScene.textContent = next.sceneName
+    playBank.textContent = next.scenePos
+    playMode.textContent = next.banner
+    playMode.classList.toggle('boost', next.boosting)
+    playOled.classList.toggle('is-boost', next.boosting)
+    paintLed(led1, led1State, 1, next)
+    paintLed(led2, led2State, 2, next)
+    orderMark.textContent = next.orderLabel
+    outValue.textContent = next.outputText
+    outValue.classList.toggle('boost', next.boosting)
+    outKicker.textContent = next.boosting ? 'OUTPUT · BOOST' : 'OUTPUT'
+    heroBase.hidden = !next.boosting
+    heroBase.textContent = `SET ${next.outputBaseText}`
+
     sceneName.textContent = next.sceneName
     scenePos.textContent = next.scenePos
     status.textContent = next.status
@@ -185,6 +280,9 @@ export function mount(root: HTMLElement, actions: Actions): View {
     modeScene.setAttribute('aria-pressed', String(next.mode === 'scene'))
     modeStomp.setAttribute('aria-pressed', String(next.mode === 'stomp'))
     bankBtn.textContent = next.bankLabel
+    masterValue.textContent = next.outputBaseText
+    boostLvlValue.textContent = next.boostLevelText
+    boostGainValue.textContent = next.boostGainText
     saveBtn.classList.toggle('dirty', next.dirty)
     overwriteBtn.textContent = next.confirm === 'overwrite' ? 'SURE?' : 'OVERWRITE'
     factoryBtn.textContent = next.confirm === 'factory' ? 'SURE?' : 'FACTORY'
@@ -198,44 +296,117 @@ export function mount(root: HTMLElement, actions: Actions): View {
     recBtn.setAttribute('aria-pressed', String(next.recording))
     inputLabel.textContent = next.inputLabel
     hint.textContent = next.hint
+    keys.textContent = next.keys
     power.classList.toggle('on', next.power)
     takeBtn.hidden = !next.takeReady
     for (const info of LOOP_INFO) {
       const button = must<HTMLButtonElement>(`loop-${info.id}`)
-      const on = next.loop === info.id
-      button.setAttribute('aria-pressed', String(on))
+      button.setAttribute('aria-pressed', String(next.loop === info.id))
     }
     takeBtn.setAttribute('aria-pressed', String(next.loop === 'take'))
     next.stomps.forEach((stomp, index) => {
       const ui = stomps[index]
       ui.button.classList.toggle('lit', stomp.lit)
+      ui.button.classList.toggle('boosting', stomp.held)
+      if (stomp.held) ui.button.classList.remove('charging')
       ui.button.setAttribute('aria-pressed', String(stomp.lit))
       ui.button.setAttribute('aria-label', stomp.aria)
       ui.caption.textContent = stomp.caption
-      ui.detail.textContent = stomp.detail
-      ui.detail.hidden = stomp.detail.length === 0
+      ui.caption.title = stomp.caption
       ui.col.classList.toggle('lit', stomp.lit)
+      ui.col.classList.toggle('held', stomp.held)
     })
-    drawViz(viz, toViz(next))
+    if (editing) {
+      requestAnimationFrame(() => {
+        if (model?.ui === 'edit') drawViz(viz, toViz(model))
+      })
+    }
+  }
+
+  function bindStomp(button: HTMLButtonElement, index: 0 | 1 | 2): void {
+    bindPressHold(button, {
+      holdMs: STOMP_HOLD_MS,
+      onHold: () => actions.boostDown(index),
+      onHoldEnd: () => actions.boostUp(index),
+      onTap: () => {
+        button.classList.add('down')
+        window.setTimeout(() => button.classList.remove('down'), 110)
+        actions.foot(index)
+      },
+    })
+  }
+
+  function bindModeButton(button: HTMLButtonElement): void {
+    bindPressHold(button, {
+      holdMs: EDIT_HOLD_MS,
+      onPointerDown: () => {
+        if (model?.ui === 'edit') {
+          actions.setUi('play')
+          return 'done'
+        }
+        return 'hold'
+      },
+      onHold: () => actions.setUi('edit'),
+      onTap: () => {
+        if (model?.ui === 'edit') actions.setUi('play')
+        else actions.editHint()
+      },
+    })
+    button.addEventListener('keydown', (event) => {
+      if (event.code !== 'Enter' && event.code !== 'NumpadEnter') return
+      event.preventDefault()
+      if (model?.ui === 'edit') actions.setUi('play')
+      else actions.setUi('edit')
+    })
   }
 
   return {
     render,
     setStatus(text: string) {
       status.textContent = text
+      if (model?.recording && !model.boosting) playMode.textContent = text
     },
     setMeters(input: number, output: number) {
       paintMeter(inCover, inDb, input)
       paintMeter(outCover, outDb, output)
+      paintMeter(playOutCover, playOutDb, output)
       const clipping = output > -1 && output > -60
       clip.hidden = !clipping
+      playClip.hidden = !clipping
       outDb.classList.toggle('hot', clipping)
+      playOutDb.classList.toggle('hot', clipping)
     },
     flashStomp(index: number) {
       const button = stomps[index]?.button
       if (!button) return
       button.classList.add('down')
       window.setTimeout(() => button.classList.remove('down'), 110)
+    },
+    flashScene() {
+      for (const el of [playOled, editOled]) {
+        el.classList.remove('flash')
+        void el.offsetWidth
+        el.classList.add('flash')
+      }
+    },
+    setKeyDown(index: number, down: boolean) {
+      const button = stomps[index]?.button
+      if (!button) return
+      window.clearTimeout(keyCharge[index])
+      if (!down) {
+        button.classList.remove('down', 'charging')
+        return
+      }
+      button.classList.add('down')
+      keyCharge[index] = window.setTimeout(() => {
+        if (!button.classList.contains('boosting')) button.classList.add('charging')
+      }, CHARGE_DELAY_MS)
+    },
+    clearKeyHolds() {
+      for (let index = 0; index < stomps.length; index++) {
+        window.clearTimeout(keyCharge[index])
+        stomps[index].button.classList.remove('down', 'charging')
+      }
     },
   }
 }
@@ -249,6 +420,15 @@ function toViz(model: ViewModel) {
     selectedBand: model.selectedBand,
     sampleRate: model.sampleRate,
   }
+}
+
+function paintLed(root: HTMLElement, stateEl: HTMLElement, which: FocusEq, model: ViewModel): void {
+  const eq = which === 1 ? model.eq1 : model.eq2
+  root.classList.toggle('on', eq.enabled)
+  root.classList.toggle('is-eq1', which === 1)
+  root.classList.toggle('is-eq2', which === 2)
+  stateEl.textContent = eq.enabled ? 'ON' : 'OFF'
+  root.setAttribute('aria-label', `EQ ${which} ${eq.enabled ? 'on' : 'off'}`)
 }
 
 function paintBadge(button: HTMLButtonElement, which: FocusEq, model: ViewModel): void {
@@ -326,6 +506,83 @@ function bindHold(el: HTMLElement, fn: () => void): void {
   el.addEventListener('lostpointercapture', stop)
 }
 
+interface PressHoldOptions {
+  holdMs: number
+  /** Return 'done' to swallow the gesture (already handled on press). */
+  onPointerDown?: () => 'done' | 'hold'
+  onHold: () => void
+  onHoldEnd?: () => void
+  onTap: () => void
+}
+
+function bindPressHold(el: HTMLElement, opts: PressHoldOptions): void {
+  let holdTimer = 0
+  let chargeTimer = 0
+  let held = false
+  let cancelled = false
+  let active = false
+  let originX = 0
+  let originY = 0
+
+  const clearTimers = () => {
+    window.clearTimeout(holdTimer)
+    window.clearTimeout(chargeTimer)
+    holdTimer = 0
+    chargeTimer = 0
+  }
+
+  const finish = (commitTap: boolean, event?: PointerEvent) => {
+    if (!active) return
+    active = false
+    const wasHeld = held
+    const wasCancelled = cancelled
+    held = false
+    clearTimers()
+    el.classList.remove('down', 'charging')
+    if (event && el.hasPointerCapture(event.pointerId)) el.releasePointerCapture(event.pointerId)
+    if (wasHeld) opts.onHoldEnd?.()
+    else if (commitTap && !wasCancelled) opts.onTap()
+  }
+
+  el.addEventListener('contextmenu', (event) => event.preventDefault())
+  el.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || active) return
+    if (opts.onPointerDown?.() === 'done') {
+      event.preventDefault()
+      return
+    }
+    event.preventDefault()
+    active = true
+    held = false
+    cancelled = false
+    originX = event.clientX
+    originY = event.clientY
+    el.setPointerCapture(event.pointerId)
+    el.classList.add('down')
+    chargeTimer = window.setTimeout(() => {
+      if (active && !held) el.classList.add('charging')
+    }, CHARGE_DELAY_MS)
+    holdTimer = window.setTimeout(() => {
+      held = true
+      el.classList.remove('charging')
+      opts.onHold()
+    }, opts.holdMs)
+  })
+  el.addEventListener('pointermove', (event) => {
+    if (!active || held || cancelled) return
+    const dx = event.clientX - originX
+    const dy = event.clientY - originY
+    if (dx * dx + dy * dy > 36 * 36) {
+      cancelled = true
+      clearTimers()
+      el.classList.remove('charging')
+    }
+  })
+  el.addEventListener('pointerup', (event) => finish(true, event))
+  el.addEventListener('pointercancel', (event) => finish(false, event))
+  el.addEventListener('lostpointercapture', () => finish(false))
+}
+
 const LOOP_BUTTONS = LOOP_INFO.map(
   (info) =>
     `<button type="button" class="hw loop" id="loop-${info.id}" title="${info.title}" aria-pressed="false">${info.label}</button>`,
@@ -334,13 +591,17 @@ const LOOP_BUTTONS = LOOP_INFO.map(
 const SHELL = `
 <div class="stage">
   <div class="rig">
-    <section class="pedal" aria-label="EQ Stack pedal">
+    <section class="pedal is-play" id="pedal" data-ui="play" aria-label="EQ Stack pedal">
       <header class="nameplate">
         <span class="screw" aria-hidden="true"></span>
         <div class="brand">
           <div class="logo">EQ STACK</div>
           <div class="sub">DUAL 7-BAND · SERIES</div>
         </div>
+        <button type="button" class="edit-hold" id="edit-hold" aria-label="Hold to edit">
+          <span class="edit-fill" aria-hidden="true"></span>
+          <span class="edit-label" id="edit-label">HOLD EDIT</span>
+        </button>
         <span class="power" id="power" title="Audio engine"></span>
         <span class="screw" aria-hidden="true"></span>
       </header>
@@ -355,94 +616,173 @@ const SHELL = `
       </div>
       <div class="input-label" id="input-label"></div>
 
-      <div class="oled">
-        <div class="oled-glass">
-          <div class="oled-top">
-            <span id="scene-pos">B1·A</span>
-            <span id="status" aria-live="polite">READY</span>
-            <span id="clip" hidden>CLIP</span>
+      <div id="play-panel" class="play-panel">
+        <div class="led-row">
+          <div class="led is-eq1" id="led-1" role="status">
+            <span class="lamp" aria-hidden="true"></span>
+            <span class="led-name">EQ 1</span>
+            <span class="led-state" id="led-1-state">ON</span>
           </div>
-          <div class="scene-name" id="scene-name"></div>
-          <div class="chain">
-            <button type="button" class="badge" id="badge-0"></button>
-            <span class="arrow" aria-hidden="true">→</span>
-            <button type="button" class="badge" id="badge-1"></button>
-            <span class="view-tag" id="view-tag">FOCUS</span>
+          <div class="order-mark" id="order-mark">1 → 2</div>
+          <div class="led is-eq2" id="led-2" role="status">
+            <span class="lamp" aria-hidden="true"></span>
+            <span class="led-name">EQ 2</span>
+            <span class="led-state" id="led-2-state">OFF</span>
           </div>
-          <canvas id="viz" aria-label="Seven band equalizer. Tap a band to select it."></canvas>
-          <div class="readouts">
-            <button type="button" class="ro" id="ro-gain">GAIN 0.0</button>
-            <button type="button" class="ro" id="ro-level">LVL 0.0</button>
-          </div>
-          <div class="sel-line" id="sel-line"></div>
-          <div class="meters" aria-hidden="true">
-            <div class="meter">
-              <span>IN</span>
-              <div class="track"><div class="cover" id="in-cover"></div></div>
-              <em id="in-db">—</em>
+        </div>
+
+        <div class="oled play-screen" id="play-oled">
+          <div class="oled-glass play-glass">
+            <div class="play-meta">
+              <span id="play-bank">BANK 1 · A</span>
+              <span class="play-meta-right">
+                <span id="play-clip" class="clip" hidden>CLIP</span>
+                <span id="play-mode">SCENE JUMP</span>
+              </span>
             </div>
-            <div class="meter">
-              <span>OUT</span>
-              <div class="track"><div class="cover" id="out-cover"></div></div>
-              <em id="out-db">—</em>
+            <div class="play-scene" id="play-scene" aria-live="polite"></div>
+            <div class="meters play-meters" aria-hidden="true">
+              <div class="meter">
+                <span>OUT</span>
+                <div class="track"><div class="cover" id="play-out-cover"></div></div>
+                <em id="play-out-db">—</em>
+              </div>
             </div>
+            <div class="flash-wash" aria-hidden="true"></div>
           </div>
+        </div>
+
+        <div class="hero">
+          <div class="hero-kicker" id="out-kicker">OUTPUT</div>
+          <div class="hero-row">
+            <button type="button" class="hw hero-btn" id="out-minus" aria-label="Decrease output level">−</button>
+            <div class="hero-value" id="out-value">0.0 dB</div>
+            <button type="button" class="hw hero-btn" id="out-plus" aria-label="Increase output level">+</button>
+          </div>
+          <div class="hero-base" id="hero-base" hidden>SET 0.0 dB</div>
         </div>
       </div>
 
-      <div class="controls">
-        <div class="row focus-row">
-          <button type="button" class="hw" id="focus-1">EQ 1</button>
-          <button type="button" class="hw" id="focus-2">EQ 2</button>
-          <button type="button" class="hw" id="swap">SWAP</button>
+      <div id="edit-panel" class="edit-panel" hidden>
+        <button type="button" class="hw back-play" id="back-play">Back to Play</button>
+        <p class="edit-note">Bands, gain, level, order, scenes, and the hold boost. The loop keeps playing.</p>
+
+        <div class="oled" id="edit-oled">
+          <div class="oled-glass">
+            <div class="oled-top">
+              <span id="scene-pos">BANK 1 · A</span>
+              <span id="status" aria-live="polite">READY</span>
+              <span id="clip" class="clip" hidden>CLIP</span>
+            </div>
+            <div class="scene-name" id="scene-name"></div>
+            <div class="chain">
+              <button type="button" class="badge" id="badge-0"></button>
+              <span class="arrow" aria-hidden="true">→</span>
+              <button type="button" class="badge" id="badge-1"></button>
+              <span class="view-tag" id="view-tag">FOCUS</span>
+            </div>
+            <canvas id="viz" aria-label="Seven band equalizer. Tap a band to select it."></canvas>
+            <div class="readouts">
+              <button type="button" class="ro" id="ro-gain">GAIN 0.0</button>
+              <button type="button" class="ro" id="ro-level">LVL 0.0</button>
+            </div>
+            <div class="sel-line" id="sel-line"></div>
+            <div class="meters" aria-hidden="true">
+              <div class="meter">
+                <span>IN</span>
+                <div class="track"><div class="cover" id="in-cover"></div></div>
+                <em id="in-db">—</em>
+              </div>
+              <div class="meter">
+                <span>OUT</span>
+                <div class="track"><div class="cover" id="out-cover"></div></div>
+                <em id="out-db">—</em>
+              </div>
+            </div>
+            <div class="flash-wash" aria-hidden="true"></div>
+          </div>
         </div>
-        <div class="row param-row">
-          <button type="button" class="hw" id="prev" aria-keyshortcuts="ArrowLeft">&lt; PREV</button>
-          <div class="window" id="param-name">GAIN</div>
-          <button type="button" class="hw" id="next" aria-keyshortcuts="ArrowRight">NEXT &gt;</button>
+
+        <div class="controls">
+          <div class="row focus-row">
+            <button type="button" class="hw" id="focus-1">EQ 1</button>
+            <button type="button" class="hw" id="focus-2">EQ 2</button>
+            <button type="button" class="hw" id="swap">SWAP</button>
+          </div>
+          <div class="row param-row">
+            <button type="button" class="hw" id="prev" aria-keyshortcuts="ArrowLeft">&lt; PREV</button>
+            <div class="window" id="param-name">GAIN</div>
+            <button type="button" class="hw" id="next" aria-keyshortcuts="ArrowRight">NEXT &gt;</button>
+          </div>
+          <div class="row value-row">
+            <button type="button" class="hw" id="minus" aria-label="Decrease" aria-keyshortcuts="ArrowDown">−</button>
+            <div class="window value" id="param-value">0.0</div>
+            <button type="button" class="hw" id="plus" aria-label="Increase" aria-keyshortcuts="ArrowUp">+</button>
+            <button type="button" class="hw" id="zero" aria-label="Reset selected control to zero" aria-keyshortcuts="Digit0">=</button>
+          </div>
+          <div class="row action-row">
+            <button type="button" class="hw" id="flatten">FLATTEN</button>
+            <button type="button" class="hw" id="view">FOCUS</button>
+            <button type="button" class="hw" id="amp" aria-label="Amp preamp and cabinet">AMP</button>
+          </div>
+          <div class="row mode-row">
+            <button type="button" class="hw" id="mode-scene">SCENE JUMP</button>
+            <button type="button" class="hw" id="mode-stomp">STOMP + SCENE</button>
+          </div>
+          <button type="button" class="hw bank" id="bank">BANK 1</button>
+          <div class="tune">
+            <div class="tune-row">
+              <span class="tune-name">Output</span>
+              <button type="button" class="hw" id="master-minus" aria-label="Decrease output level">−</button>
+              <div class="window" id="master-value">0.0 dB</div>
+              <button type="button" class="hw" id="master-plus" aria-label="Increase output level">+</button>
+              <button type="button" class="hw" id="master-zero" aria-label="Reset output level">=</button>
+            </div>
+          </div>
+          <div class="boost-box">
+            <div class="boost-title">Hold boost</div>
+            <p class="boost-note">Added while a footswitch is held. Release returns to the scene.</p>
+            <div class="tune-row">
+              <span class="tune-name">Level</span>
+              <button type="button" class="hw" id="boost-lvl-minus" aria-label="Decrease boost level">−</button>
+              <div class="window" id="boost-lvl-value">+3.0 dB</div>
+              <button type="button" class="hw" id="boost-lvl-plus" aria-label="Increase boost level">+</button>
+              <button type="button" class="hw" id="boost-lvl-zero" aria-label="Reset boost level">=</button>
+            </div>
+            <div class="tune-row">
+              <span class="tune-name">Gain</span>
+              <button type="button" class="hw" id="boost-gain-minus" aria-label="Decrease boost gain">−</button>
+              <div class="window" id="boost-gain-value">1.0</div>
+              <button type="button" class="hw" id="boost-gain-plus" aria-label="Increase boost gain">+</button>
+              <button type="button" class="hw" id="boost-gain-zero" aria-label="Reset boost gain">=</button>
+            </div>
+          </div>
+          <div class="row save-row">
+            <button type="button" class="hw" id="save">SAVE</button>
+            <button type="button" class="hw" id="overwrite">OVERWRITE</button>
+            <button type="button" class="hw" id="factory">FACTORY</button>
+          </div>
         </div>
-        <div class="row value-row">
-          <button type="button" class="hw" id="minus" aria-label="Decrease" aria-keyshortcuts="ArrowDown">−</button>
-          <div class="window value" id="param-value">0.0</div>
-          <button type="button" class="hw" id="plus" aria-label="Increase" aria-keyshortcuts="ArrowUp">+</button>
-          <button type="button" class="hw" id="zero" aria-label="Reset selected control to zero" aria-keyshortcuts="Digit0">=</button>
-        </div>
-        <div class="row action-row">
-          <button type="button" class="hw" id="flatten">FLATTEN</button>
-          <button type="button" class="hw" id="view">FOCUS</button>
-          <button type="button" class="hw" id="amp" aria-label="Amp preamp and cabinet">AMP</button>
-        </div>
-        <div class="row mode-row">
-          <button type="button" class="hw" id="mode-scene">SCENE JUMP</button>
-          <button type="button" class="hw" id="mode-stomp">STOMP + SCENE</button>
-        </div>
-        <button type="button" class="hw bank" id="bank">BANK 1</button>
-        <div class="row save-row">
-          <button type="button" class="hw" id="save">SAVE</button>
-          <button type="button" class="hw" id="overwrite">OVERWRITE</button>
-          <button type="button" class="hw" id="factory">FACTORY</button>
-        </div>
-        <p class="keys">← → param · ↑ ↓ value · 0 reset · 1 2 3 stomp · space play</p>
       </div>
 
       <div class="stomp-deck">
-        <p class="hint" id="hint"></p>
         <div class="stomps">
           ${[0, 1, 2]
             .map(
               (index) => `
-            <div class="stomp-col">
+            <div class="stomp-col" data-led="${'abc'[index]}">
+              <div class="stomp-caption" id="stomp-caption-${index}"></div>
               <button type="button" class="stomp" id="stomp-${index}" data-led="${'abc'[index]}" aria-keyshortcuts="${index + 1}">
                 <span class="halo"></span>
                 <span class="cap">${'ABC'[index]}</span>
               </button>
-              <div class="stomp-caption" id="stomp-caption-${index}"></div>
-              <div class="stomp-detail" id="stomp-detail-${index}"></div>
             </div>`,
             )
             .join('')}
         </div>
+        <p class="hint" id="hint"></p>
       </div>
+      <p class="keys" id="keys"></p>
     </section>
   </div>
 </div>
