@@ -2,24 +2,33 @@ import './style.css'
 import { PedalEngine } from './engine'
 import { renderLoop } from './loops'
 import { createFactoryScenes, loadRig, saveRig, scenesFingerprint } from './scenes'
+import { bandsFor, rideLabel, rideTargets, sameBands } from './ride'
 import {
   BOOST_GAIN_MAX,
   BOOST_GAIN_MIN,
   BOOST_LEVEL_MAX,
   BOOST_LEVEL_MIN,
+  BUILTIN_SETS,
   DEFAULT_BOOST_GAIN,
   DEFAULT_BOOST_LEVEL,
+  DEFAULT_EXP_MIDI,
+  DEFAULT_EXP_SCREEN,
+  DEFAULT_MIDI_CC,
+  DEFAULT_MIDI_CHANNEL,
   DEFAULT_OUTPUT,
+  EXP_TARGETS,
   OUTPUT_MAX,
   OUTPUT_MIN,
   PARAMS,
   clamp,
   emptyBands,
+  expLabel,
   formatDb,
   formatGain,
   paramValue,
   roundTo,
   LOOP_INFO,
+  type ExpTarget,
   type FocusEq,
   type FootMode,
   type LoopId,
@@ -31,6 +40,7 @@ import { STOMP_HOLD_MS, mount, type ViewModel } from './view'
 
 const STEP = 0.5
 const CHORD_MS = 280
+const DOUBLE_MS = 340
 const engine = new PedalEngine()
 const loaded = loadRig()
 const scenes = loaded?.scenes ?? createFactoryScenes()
@@ -47,6 +57,21 @@ const state = {
   output: loaded?.output ?? DEFAULT_OUTPUT,
   boostLevel: loaded?.boostLevel ?? DEFAULT_BOOST_LEVEL,
   boostGain: loaded?.boostGain ?? DEFAULT_BOOST_GAIN,
+  midiCc: loaded?.midiCc ?? DEFAULT_MIDI_CC,
+  midiChannel: loaded?.midiChannel ?? DEFAULT_MIDI_CHANNEL,
+  savedMidiCc: loaded?.midiCc ?? DEFAULT_MIDI_CC,
+  savedMidiChannel: loaded?.midiChannel ?? DEFAULT_MIDI_CHANNEL,
+  grab: false,
+  grabEq: 1 as FocusEq,
+  grabKey: 'b3',
+  series: [] as number[],
+  expPos: 0.5,
+  expAnchor: null as { t: number; bases: number[] } | null,
+  midiCaught: false,
+  midiLast: null as number | null,
+  midiLearning: false,
+  midiInputs: 0,
+  midiGate: 'idle' as 'idle' | 'unsupported' | 'blocked' | 'ready',
   boosting: false,
   boostHeld: [false, false, false] as [boolean, boolean, boolean],
   savedKey: scenesFingerprint(scenes),
@@ -66,6 +91,7 @@ let take: AudioBuffer | null = null
 let statusTimer = 0
 let confirmTimer = 0
 let lastStomp: { sw: number; at: number; prev: number } | null = null
+let lastDouble: { sw: number; at: number } | null = null
 const keyTimers = new Map<number, number>()
 const keyHolding = new Set<number>()
 
@@ -115,13 +141,27 @@ const view = mount(document.getElementById('app')!, {
     setStatus(mode === 'scene' ? 'SCENE JUMP' : 'STOMP + SCENE', 1200)
   },
   bank: () => toggleBank(true),
-  foot: (index) => onFoot(index),
+  foot: (index) => onFootTap(index),
   boostDown: (index) => boostDown(index),
   boostUp: (index) => boostUp(index),
   setUi: (ui) => setUi(ui),
   editHint: () => setStatus('HOLD TO EDIT', 1000),
   nudgeOutput: (dir) => nudgeOutput(dir),
   resetOutput: () => resetOutput(),
+  nudgeEq: (eq, kind, dir) => nudgeEq(eq, kind, dir),
+  setExp: (value) => setExpPos(value, true),
+  cycleExp: (which) => cycleExp(which),
+  learnMidi: () => {
+    state.midiLearning = !state.midiLearning
+    void enableMidi()
+    render()
+  },
+  toggleRideBand: (eq, band) => toggleRideBand(eq, band),
+  rideStop: (key) => rideStop(key),
+  nudgeRide: (dir) => nudgeRide(dir),
+  exitGrab: () => exitGrab(),
+  keepSet: () => keepSet(),
+  deleteSet: (name) => deleteSet(name),
   nudgeBoost: (which, dir) => nudgeBoost(which, dir),
   resetBoost: (which) => resetBoost(which),
   save: () => {
@@ -181,8 +221,45 @@ window.addEventListener('keydown', (event) => {
   const code = event.code
   if (code === 'Escape') {
     event.preventDefault()
+    if (state.ui === 'play' && state.grab) {
+      exitGrab()
+      return
+    }
     if (state.ui === 'edit') setUi('play')
     return
+  }
+  if (code === 'BracketLeft' || code === 'BracketRight') {
+    event.preventDefault()
+    const dir = code === 'BracketRight' ? 1 : -1
+    setExpPos(state.expPos + dir * 0.02, true)
+    return
+  }
+  if (state.ui === 'play' && state.grab) {
+    if (code === 'ArrowLeft') {
+      event.preventDefault()
+      stepRide(-1)
+      return
+    }
+    if (code === 'ArrowRight') {
+      event.preventDefault()
+      stepRide(1)
+      return
+    }
+    if (code === 'ArrowUp' || code === 'Equal' || code === 'NumpadAdd') {
+      event.preventDefault()
+      nudgeRide(1)
+      return
+    }
+    if (code === 'ArrowDown' || code === 'Minus' || code === 'NumpadSubtract') {
+      event.preventDefault()
+      nudgeRide(-1)
+      return
+    }
+    if (code === 'Digit0' || code === 'Numpad0') {
+      event.preventDefault()
+      zeroRide()
+      return
+    }
   }
   if (state.ui === 'play') {
     if (code === 'ArrowUp' || code === 'Equal' || code === 'NumpadAdd') {
@@ -253,6 +330,12 @@ window.addEventListener('keydown', (event) => {
     keyTimers.set(stomp, timer)
     return
   }
+  if (code === 'KeyD') {
+    event.preventDefault()
+    if (state.grab) exitGrab()
+    else enterGrab(state.focus, 'b3')
+    return
+  }
   if (code === 'KeyE') {
     event.preventDefault()
     setUi('edit')
@@ -273,7 +356,7 @@ window.addEventListener('keyup', (event) => {
     window.clearTimeout(timer)
     keyTimers.delete(stomp)
     view.flashStomp(stomp)
-    onFoot(stomp)
+    onFootTap(stomp)
     return
   }
   if (keyHolding.has(stomp)) {
@@ -350,6 +433,7 @@ function resetBoost(which: 'level' | 'gain'): void {
 
 function setUi(ui: UiMode): void {
   if (state.ui === ui) return
+  if (ui === 'edit') state.grab = false
   state.ui = ui
   render()
   if (ui === 'play') window.scrollTo(0, 0)
@@ -391,6 +475,302 @@ function releaseAllBoosts(): void {
   state.boosting = false
   pushAudio()
   render()
+}
+
+function onFootTap(sw: 0 | 1 | 2): void {
+  const now = performance.now()
+  if (state.grab) {
+    if (lastDouble && lastDouble.sw === sw && now - lastDouble.at < DOUBLE_MS) {
+      lastDouble = null
+      exitGrab()
+      return
+    }
+    lastDouble = { sw, at: now }
+    if (sw === 2) exitGrab()
+    else stepRide(sw === 0 ? -1 : 1)
+    return
+  }
+  if (lastDouble && lastDouble.sw === sw && now - lastDouble.at < DOUBLE_MS) {
+    lastDouble = null
+    lastStomp = null
+    enterGrab(state.focus, 'b3')
+    return
+  }
+  lastDouble = { sw, at: now }
+  onFoot(sw)
+}
+
+function enterGrab(eq: FocusEq, key: string): void {
+  state.grab = true
+  state.grabEq = eq
+  state.focus = eq
+  state.grabKey = key
+  state.series = []
+  state.expAnchor = null
+  render()
+}
+
+function exitGrab(): void {
+  if (!state.grab) return
+  state.grab = false
+  state.series = []
+  state.expAnchor = null
+  render()
+}
+
+function stepRide(dir: -1 | 1): void {
+  const list = rideTargets(current())
+  if (list.length === 0) return
+  let index = list.findIndex((target) => target.key === state.grabKey)
+  if (index < 0) index = state.series[0] ?? 3
+  const next = (index + dir + list.length) % list.length
+  state.grabKey = list[next].key
+  state.series = []
+  state.expAnchor = null
+  render()
+}
+
+function rideStop(key: string): void {
+  state.grab = true
+  state.grabKey = key
+  state.series = []
+  state.expAnchor = null
+  render()
+}
+
+function toggleRideBand(eq: FocusEq, band: number): void {
+  if (!state.grab || state.grabEq !== eq) {
+    enterGrab(eq, `b${band}`)
+    return
+  }
+  const selected = bandsFor(current(), state.grabKey, state.series)
+  let next: number[]
+  if (selected.length === 1 && selected[0] === band && state.grabKey.startsWith('b')) return
+  if (selected.includes(band) && selected.length > 1) next = selected.filter((index) => index !== band)
+  else next = [...new Set([...selected, band])].sort((a, b) => a - b)
+  if (next.length <= 1) {
+    state.grabKey = `b${next[0] ?? band}`
+    state.series = []
+  } else {
+    state.grabKey = 'series'
+    state.series = next
+  }
+  state.expAnchor = null
+  render()
+}
+
+function nudgeRide(dir: -1 | 1): void {
+  if (!state.grab) return
+  const eq = state.grabEq === 1 ? current().eq1 : current().eq2
+  for (const index of bandsFor(current(), state.grabKey, state.series)) {
+    eq.bands[index] = clamp(roundTo((eq.bands[index] ?? 0) + dir * STEP, STEP), -15, 15)
+  }
+  state.expAnchor = null
+  pushAudio()
+  render()
+}
+
+function zeroRide(): void {
+  if (!state.grab) return
+  const eq = state.grabEq === 1 ? current().eq1 : current().eq2
+  for (const index of bandsFor(current(), state.grabKey, state.series)) eq.bands[index] = 0
+  state.expAnchor = null
+  pushAudio()
+  render()
+}
+
+function nudgeEq(eqNum: FocusEq, kind: 'gain' | 'level', dir: -1 | 1): void {
+  const eq = eqNum === 1 ? current().eq1 : current().eq2
+  if (kind === 'gain') eq.gain = clamp(roundTo(eq.gain + dir * STEP, STEP), 0, 10)
+  else eq.level = clamp(roundTo(eq.level + dir * STEP, STEP), -15, 15)
+  state.focus = eqNum
+  pushAudio()
+  render()
+}
+
+function keepSet(): void {
+  if (!state.grab) return
+  const bands = bandsFor(current(), state.grabKey, state.series)
+  if (bands.length < 2) return
+  if (BUILTIN_SETS.some((set) => sameBands(set.bands, bands))) return
+  const scene = current()
+  const sets = scene.bandSets ?? []
+  if (sets.some((set) => sameBands(set.bands, bands))) return
+  const name = `Set ${sets.length + 1}`
+  scene.bandSets = [...sets, { name, bands: [...bands] }].slice(0, 4)
+  state.grabKey = `s:${name}`
+  state.series = []
+  state.expAnchor = null
+  render()
+}
+
+function deleteSet(name: string): void {
+  const scene = current()
+  scene.bandSets = (scene.bandSets ?? []).filter((set) => set.name !== name)
+  if (state.grabKey === `s:${name}`) {
+    state.grabKey = 'b3'
+    state.series = []
+    state.expAnchor = null
+  }
+  render()
+}
+
+function sceneExp(which: 'screen' | 'midi'): ExpTarget {
+  const scene = current()
+  if (which === 'screen') return scene.expScreen ?? DEFAULT_EXP_SCREEN
+  return scene.expMidi ?? DEFAULT_EXP_MIDI
+}
+
+function cycleExp(which: 'screen' | 'midi'): void {
+  const scene = current()
+  const currentId = sceneExp(which)
+  const index = EXP_TARGETS.findIndex((item) => item.id === currentId)
+  const next = EXP_TARGETS[(index + 1) % EXP_TARGETS.length].id
+  if (which === 'screen') scene.expScreen = next
+  else {
+    scene.expMidi = next
+    state.midiCaught = false
+    state.midiLast = null
+  }
+  state.expAnchor = null
+  render()
+}
+
+function setExpPos(value: number, fromUser: boolean): void {
+  state.expPos = clamp(value, 0, 1)
+  if (fromUser) applyTarget(sceneExp('screen'), state.expPos)
+  else render()
+}
+
+function applyTarget(target: ExpTarget, amount: number): void {
+  if (target === 'off') {
+    render()
+    return
+  }
+  if (target === 'bands') {
+    if (!state.grab) {
+      render()
+      return
+    }
+    applyBandPedal(amount)
+    return
+  }
+  const scene = current()
+  if (target === 'eq1.gain') scene.eq1.gain = gainFromPedal(amount)
+  else if (target === 'eq1.level') scene.eq1.level = dbFromPedal(amount)
+  else if (target === 'eq2.gain') scene.eq2.gain = gainFromPedal(amount)
+  else if (target === 'eq2.level') scene.eq2.level = dbFromPedal(amount)
+  else state.output = dbFromPedal(amount)
+  pushAudio()
+  render()
+}
+
+function gainFromPedal(amount: number): number {
+  return clamp(roundTo(amount * 10, 0.1), 0, 10)
+}
+
+function dbFromPedal(amount: number): number {
+  return clamp(roundTo(-15 + amount * 30, 0.1), -15, 15)
+}
+
+function applyBandPedal(amount: number): void {
+  const eq = state.grabEq === 1 ? current().eq1 : current().eq2
+  const selected = bandsFor(current(), state.grabKey, state.series)
+  if (!state.expAnchor) {
+    state.expAnchor = { t: amount, bases: [...eq.bands] }
+    render()
+    return
+  }
+  const delta = (amount - state.expAnchor.t) * 30
+  for (const index of selected) {
+    const base = state.expAnchor.bases[index] ?? 0
+    eq.bands[index] = clamp(roundTo(base + delta, 0.1), -15, 15)
+  }
+  pushAudio()
+  render()
+}
+
+function normalizeTarget(target: ExpTarget): number {
+  const scene = current()
+  if (target === 'eq1.gain') return scene.eq1.gain / 10
+  if (target === 'eq2.gain') return scene.eq2.gain / 10
+  if (target === 'eq1.level') return (scene.eq1.level + 15) / 30
+  if (target === 'eq2.level') return (scene.eq2.level + 15) / 30
+  if (target === 'output') return (state.output + 15) / 30
+  if (target === 'bands' && state.grab) {
+    const eq = state.grabEq === 1 ? scene.eq1 : scene.eq2
+    const selected = bandsFor(scene, state.grabKey, state.series)
+    const average = selected.reduce((sum, index) => sum + (eq.bands[index] ?? 0), 0) / selected.length
+    return (average + 15) / 30
+  }
+  return state.expPos
+}
+
+function crossed(current: number, previous: number, next: number): boolean {
+  return (previous <= current && next >= current) || (previous >= current && next <= current)
+}
+
+let midiAccess: MIDIAccess | null = null
+
+async function enableMidi(): Promise<void> {
+  if (midiAccess) return
+  if (!navigator.requestMIDIAccess) {
+    state.midiGate = 'unsupported'
+    return
+  }
+  try {
+    midiAccess = await navigator.requestMIDIAccess()
+    bindMidiInputs()
+    midiAccess.onstatechange = () => bindMidiInputs()
+    state.midiGate = 'ready'
+  } catch {
+    state.midiGate = 'blocked'
+  }
+  render()
+}
+
+function bindMidiInputs(): void {
+  if (!midiAccess) return
+  let count = 0
+  midiAccess.inputs.forEach((input) => {
+    count += 1
+    input.onmidimessage = (event) => onMidi(event)
+  })
+  state.midiInputs = count
+  render()
+}
+
+function onMidi(event: MIDIMessageEvent): void {
+  const data = event.data
+  if (!data || data.length < 3) return
+  const status = data[0]
+  if ((status & 0xf0) !== 0xb0) return
+  const cc = data[1]
+  const value = data[2]
+  const channel = (status & 0x0f) + 1
+  if (state.midiLearning) {
+    state.midiCc = cc
+    state.midiChannel = channel
+    state.midiLearning = false
+    state.midiCaught = false
+    state.midiLast = null
+    render()
+    return
+  }
+  if (cc !== state.midiCc || channel !== state.midiChannel) return
+  const amount = value / 127
+  const target = sceneExp('midi')
+  if (target === 'off') return
+  if (!state.midiCaught) {
+    const here = normalizeTarget(target)
+    if (state.midiLast != null && crossed(here, state.midiLast, amount)) state.midiCaught = true
+    state.midiLast = amount
+    if (!state.midiCaught) {
+      render()
+      return
+    }
+  }
+  applyTarget(target, amount)
 }
 
 function onFoot(sw: 0 | 1 | 2): void {
@@ -443,6 +823,9 @@ function recall(index: number, announce: boolean): void {
   const next = ((index % 6) + 6) % 6
   const changed = state.active !== next
   state.active = next
+  state.midiCaught = false
+  state.midiLast = null
+  state.expAnchor = null
   pushAudio()
   if (announce) setStatus(current().name.toUpperCase(), 1200)
   else render()
@@ -483,12 +866,16 @@ function persist(): boolean {
     output: state.output,
     boostLevel: state.boostLevel,
     boostGain: state.boostGain,
+    midiCc: state.midiCc,
+    midiChannel: state.midiChannel,
   })
   if (ok) {
     state.savedKey = scenesFingerprint(state.scenes)
     state.savedOutput = state.output
     state.savedBoostLevel = state.boostLevel
     state.savedBoostGain = state.boostGain
+    state.savedMidiCc = state.midiCc
+    state.savedMidiChannel = state.midiChannel
   }
   return ok
 }
@@ -498,7 +885,9 @@ function isDirty(): boolean {
     scenesFingerprint(state.scenes) !== state.savedKey ||
     state.output !== state.savedOutput ||
     state.boostLevel !== state.savedBoostLevel ||
-    state.boostGain !== state.savedBoostGain
+    state.boostGain !== state.savedBoostGain ||
+    state.midiCc !== state.savedMidiCc ||
+    state.midiChannel !== state.savedMidiChannel
   )
 }
 
@@ -622,6 +1011,7 @@ function heardOutput(): number {
 function banner(): string {
   if (state.boosting) return 'BOOST'
   if (state.recording) return state.status
+  if (state.grab) return 'RIDE'
   const named = current().name.toUpperCase()
   if (state.status !== 'READY' && state.status !== 'PLAY' && state.status !== named) return state.status
   return state.mode === 'scene' ? 'SCENE JUMP' : 'STOMP + SCENE'
@@ -658,10 +1048,16 @@ function toModel(): ViewModel {
     dirty: isDirty(),
     confirm: state.confirm,
     stomps: stompModels(bank, slot),
-    hint: state.mode === 'scene' ? 'Hold to boost · tap A+B or B+C to change bank' : 'Hold any switch to boost',
+    hint: state.grab
+      ? 'Tap bands to stack a set · A/B move · C or double-tap exits'
+      : state.mode === 'scene'
+        ? 'Hold boosts · double-tap a switch to ride bands · A+B changes bank'
+        : 'Hold boosts · double-tap a switch to ride bands',
     keys:
       state.ui === 'play'
-        ? '1 2 3 stomp · hold boost · up/down level · left/right loop · 0 reset · space play · E edit'
+        ? state.grab
+          ? 'left/right band · up/down cut · [ ] pedal · 0 zero · D or esc exit · 1 2 3 feet'
+          : '1 2 3 stomp · hold boost · double-tap ride · up/down output · [ ] pedal · D ride · E edit'
         : 'left/right param · up/down value · 0 reset · 1 2 3 stomp · space play · esc play',
     inputLabel: state.recording ? 'RECORDING · MIC IS NOT MONITORED' : state.playing ? `INPUT · ${loopTitle}` : loopTitle,
     loop: state.loop,
@@ -675,7 +1071,49 @@ function toModel(): ViewModel {
     outputBaseText: formatDb(state.output),
     boostLevelText: formatDb(state.boostLevel),
     boostGainText: formatGain(state.boostGain),
+    grab: state.grab,
+    grabEq: state.grabEq,
+    grabBands: state.grab ? bandsFor(scene, state.grabKey, state.series) : [],
+    grabLabel: state.grab ? `EQ ${state.grabEq} · ${rideLabel(scene, state.grabKey, state.series)}` : '',
+    grabValue: grabValueText(scene),
+    eqGainText: [formatGain(scene.eq1.gain), formatGain(scene.eq2.gain)],
+    eqLevelText: [formatDb(scene.eq1.level), formatDb(scene.eq2.level)],
+    expPos: state.expPos,
+    expScreenLabel: expLabel(scene.expScreen ?? DEFAULT_EXP_SCREEN),
+    expMidiLabel: expLabel(scene.expMidi ?? DEFAULT_EXP_MIDI),
+    midiStatus: midiStatusText(),
+    midiLearning: state.midiLearning,
+    rideStops: state.grab
+      ? rideTargets(scene).map((target) => ({
+          key: target.key,
+          label: target.label,
+          on:
+            state.grabKey === 'series'
+              ? target.bands.length === 1 && state.series.includes(target.bands[0] ?? -1)
+              : target.key === state.grabKey,
+        }))
+      : [],
+    customSets: (scene.bandSets ?? []).map((set) => ({ name: set.name })),
   }
+}
+
+function grabValueText(scene: Scene): string {
+  if (!state.grab) return ''
+  const eq = state.grabEq === 1 ? scene.eq1 : scene.eq2
+  const selected = bandsFor(scene, state.grabKey, state.series)
+  if (selected.length === 0) return '0.0 dB'
+  const average = selected.reduce((sum, index) => sum + (eq.bands[index] ?? 0), 0) / selected.length
+  return formatDb(average)
+}
+
+function midiStatusText(): string {
+  if (state.midiLearning) return 'Move the pedal to learn its CC'
+  if (state.midiGate === 'unsupported') return 'This browser has no MIDI'
+  if (state.midiGate === 'blocked') return 'MIDI permission blocked'
+  if (state.midiGate === 'idle') return `CC ${state.midiCc} · ch ${state.midiChannel} · tap Learn`
+  if (state.midiInputs === 0) return 'No MIDI input connected'
+  const live = state.midiCaught ? 'live' : 'catch'
+  return `CC ${state.midiCc} · ch ${state.midiChannel} · ${live}`
 }
 
 function shortScene(name: string): string {
@@ -685,6 +1123,33 @@ function shortScene(name: string): string {
 
 function stompModels(bank: number, slot: number): ViewModel['stomps'] {
   const letters = ['A', 'B', 'C'] as const
+  if (state.grab) {
+    const list = rideTargets(current())
+    let index = list.findIndex((target) => target.key === state.grabKey)
+    if (index < 0) index = state.series[0] ?? 3
+    const prev = list[(index - 1 + list.length) % list.length]
+    const next = list[(index + 1) % list.length]
+    return [
+      {
+        caption: `A: ${prev?.label ?? 'Prev'}`,
+        lit: false,
+        held: state.boostHeld[0],
+        aria: `Previous ride target, ${prev?.label ?? 'previous'}. Hold for boost.`,
+      },
+      {
+        caption: `B: ${next?.label ?? 'Next'}`,
+        lit: false,
+        held: state.boostHeld[1],
+        aria: `Next ride target, ${next?.label ?? 'next'}. Hold for boost.`,
+      },
+      {
+        caption: 'C: Exit',
+        lit: false,
+        held: state.boostHeld[2],
+        aria: 'Exit band ride. Hold for boost. Double-tap also exits.',
+      },
+    ]
+  }
   if (state.mode === 'scene') {
     return [0, 1, 2].map((index) => {
       const scene = state.scenes[bank * 3 + index]

@@ -251,6 +251,111 @@ function drawLegend(ctx: CanvasRenderingContext2D, geo: Geo, dpr: number): void 
   ctx.restore()
 }
 
+/** Compact live curve for the Play face. Selected bands get a tick. */
+export function drawPlayCurve(
+  canvas: HTMLCanvasElement,
+  eq: EqState,
+  sampleRate: number,
+  color: string,
+  selected: number[],
+): void {
+  const dpr = Math.min(2, window.devicePixelRatio || 1)
+  const rect = canvas.getBoundingClientRect()
+  const width = Math.max(1, Math.round(rect.width * dpr))
+  const height = Math.max(1, Math.round(rect.height * dpr))
+  if (width < 2 || height < 2) return
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width
+    canvas.height = height
+  }
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  ctx.clearRect(0, 0, width, height)
+  const padX = Math.round(width * 0.04)
+  const padY = Math.round(height * 0.16)
+  const plotW = width - padX * 2
+  const plotH = height - padY * 2
+  const logMin = Math.log(F_MIN)
+  const logMax = Math.log(F_MAX)
+  const xOf = (freq: number) => padX + ((Math.log(freq) - logMin) / (logMax - logMin)) * plotW
+  const yOf = (db: number) => padY + ((DB_MAX - db) / (DB_MAX * 2)) * plotH
+  const mid = yOf(0)
+
+  ctx.save()
+  ctx.strokeStyle = 'rgba(140, 190, 165, 0.28)'
+  ctx.lineWidth = 1
+  ctx.beginPath()
+  ctx.moveTo(padX, mid)
+  ctx.lineTo(width - padX, mid)
+  ctx.stroke()
+
+  ctx.beginPath()
+  const steps = Math.max(24, Math.round(plotW / 2))
+  for (let i = 0; i <= steps; i++) {
+    const freq = Math.exp(logMin + ((logMax - logMin) * i) / steps)
+    const db = eqCurveDb(eq.bands, freq, sampleRate)
+    const x = xOf(freq)
+    const y = yOf(db)
+    if (i === 0) ctx.moveTo(x, y)
+    else ctx.lineTo(x, y)
+  }
+  ctx.strokeStyle = color
+  ctx.globalAlpha = eq.enabled ? 0.95 : 0.35
+  ctx.lineWidth = 2 * dpr
+  ctx.lineJoin = 'round'
+  ctx.setLineDash(eq.enabled ? [] : [4 * dpr, 3 * dpr])
+  ctx.stroke()
+  ctx.setLineDash([])
+  ctx.globalAlpha = 1
+
+  for (const index of selected) {
+    const band = BANDS[index]
+    if (!band) continue
+    const x = xOf(band.hz)
+    const y = yOf(eqCurveDb(eq.bands, band.hz, sampleRate))
+    ctx.fillStyle = '#f4fff9'
+    ctx.strokeStyle = color
+    ctx.lineWidth = 1.5 * dpr
+    ctx.beginPath()
+    ctx.arc(x, y, 3.4 * dpr, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.stroke()
+  }
+
+  if (!eq.enabled) {
+    ctx.fillStyle = 'rgba(255, 120, 90, 0.9)'
+    ctx.font = `800 ${Math.max(10, Math.round(11 * dpr))}px ui-monospace, monospace`
+    ctx.textAlign = 'right'
+    ctx.textBaseline = 'top'
+    ctx.fillText('BYP', width - padX, 2 * dpr)
+  }
+  ctx.restore()
+}
+
+/** Nearest of the seven bands to a tap on a Play curve. */
+export function playBandAt(canvas: HTMLCanvasElement, clientX: number, clientY: number): number | null {
+  const rect = canvas.getBoundingClientRect()
+  if (rect.width < 2 || clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) {
+    return null
+  }
+  const pad = rect.width * 0.04
+  const plot = Math.max(1, rect.width - pad * 2)
+  const x = clientX - rect.left - pad
+  const logMin = Math.log(F_MIN)
+  const logMax = Math.log(F_MAX)
+  let best = 0
+  let bestDist = Infinity
+  for (let i = 0; i < BANDS.length; i++) {
+    const bx = ((Math.log(BANDS[i].hz) - logMin) / (logMax - logMin)) * plot
+    const dist = Math.abs(x - bx)
+    if (dist < bestDist) {
+      bestDist = dist
+      best = i
+    }
+  }
+  return best
+}
+
 function drawLabels(ctx: CanvasRenderingContext2D, geo: Geo, selected: number | null, dpr: number): void {
   ctx.save()
   ctx.font = `${Math.max(9, Math.round(10 * dpr))}px ui-monospace, monospace`

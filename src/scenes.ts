@@ -5,14 +5,21 @@ import {
   BOOST_LEVEL_MIN,
   DEFAULT_BOOST_GAIN,
   DEFAULT_BOOST_LEVEL,
+  DEFAULT_EXP_MIDI,
+  DEFAULT_EXP_SCREEN,
+  DEFAULT_MIDI_CC,
+  DEFAULT_MIDI_CHANNEL,
   DEFAULT_OUTPUT,
   OUTPUT_MAX,
   OUTPUT_MIN,
   clamp,
   cloneScene,
   emptyBands,
+  isExpTarget,
   roundTo,
+  type BandSet,
   type EqState,
+  type ExpTarget,
   type SavedRig,
   type Scene,
 } from './types'
@@ -91,7 +98,30 @@ function normalizeScene(scene: Scene): Scene {
       level: scene.eq2.level,
       bands: [...scene.eq2.bands],
     },
+    bandSets: readSets(scene.bandSets),
+    expScreen: readTarget(scene.expScreen, DEFAULT_EXP_SCREEN),
+    expMidi: readTarget(scene.expMidi, DEFAULT_EXP_MIDI),
   }
+}
+
+function readTarget(value: unknown, fallback: ExpTarget): ExpTarget {
+  return isExpTarget(value) ? value : fallback
+}
+
+function readSets(value: unknown): BandSet[] {
+  if (!Array.isArray(value)) return []
+  const sets: BandSet[] = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue
+    const raw = item as BandSet
+    const name = cleanName(typeof raw.name === 'string' ? raw.name : '', '').slice(0, 16)
+    if (!name || !Array.isArray(raw.bands)) continue
+    const bands = [...new Set(raw.bands.filter((band) => Number.isInteger(band) && band >= 0 && band <= 6))]
+    if (bands.length === 0) continue
+    sets.push({ name, bands })
+    if (sets.length >= 4) break
+  }
+  return sets
 }
 
 function isEq(value: unknown): value is EqState {
@@ -161,6 +191,8 @@ export function loadRig(): SavedRig | null {
       output: readScaled(data.output, OUTPUT_MIN, OUTPUT_MAX, DEFAULT_OUTPUT),
       boostLevel: readScaled(data.boostLevel, BOOST_LEVEL_MIN, BOOST_LEVEL_MAX, DEFAULT_BOOST_LEVEL),
       boostGain: readScaled(data.boostGain, BOOST_GAIN_MIN, BOOST_GAIN_MAX, DEFAULT_BOOST_GAIN),
+      midiCc: readInt(data.midiCc, 0, 127, DEFAULT_MIDI_CC),
+      midiChannel: readInt(data.midiChannel, 1, 16, DEFAULT_MIDI_CHANNEL),
     }
   } catch {
     return null
@@ -171,6 +203,11 @@ export function loadRig(): SavedRig | null {
 function readScaled(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
   return clamp(roundTo(value, 0.5), min, max)
+}
+
+function readInt(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return clamp(Math.round(value), min, max)
 }
 
 export function saveRig(rig: SavedRig): boolean {
@@ -187,6 +224,8 @@ export function saveRig(rig: SavedRig): boolean {
       output: rig.output,
       boostLevel: rig.boostLevel,
       boostGain: rig.boostGain,
+      midiCc: rig.midiCc,
+      midiChannel: rig.midiChannel,
     }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
     return true

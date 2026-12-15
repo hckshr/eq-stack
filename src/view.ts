@@ -1,6 +1,6 @@
 import type { EqState, FocusEq, FootMode, LoopId, Order, UiMode, ViewMode } from './types'
 import { LOOP_INFO } from './types'
-import { bandAt, drawViz } from './viz'
+import { bandAt, drawPlayCurve, drawViz, playBandAt } from './viz'
 
 /** Release before this and the footswitch taps. Hold past it and boost engages. */
 export const STOMP_HOLD_MS = 320
@@ -51,6 +51,20 @@ export interface ViewModel {
   outputBaseText: string
   boostLevelText: string
   boostGainText: string
+  grab: boolean
+  grabEq: FocusEq
+  grabBands: number[]
+  grabLabel: string
+  grabValue: string
+  eqGainText: [string, string]
+  eqLevelText: [string, string]
+  expPos: number
+  expScreenLabel: string
+  expMidiLabel: string
+  midiStatus: string
+  midiLearning: boolean
+  rideStops: { key: string; label: string; on: boolean }[]
+  customSets: { name: string }[]
 }
 
 export interface Actions {
@@ -73,6 +87,16 @@ export interface Actions {
   editHint: () => void
   nudgeOutput: (dir: -1 | 1) => void
   resetOutput: () => void
+  nudgeEq: (eq: FocusEq, kind: 'gain' | 'level', dir: -1 | 1) => void
+  setExp: (value: number) => void
+  cycleExp: (which: 'screen' | 'midi') => void
+  learnMidi: () => void
+  toggleRideBand: (eq: FocusEq, band: number) => void
+  rideStop: (key: string) => void
+  nudgeRide: (dir: -1 | 1) => void
+  exitGrab: () => void
+  keepSet: () => void
+  deleteSet: (name: string) => void
   nudgeBoost: (which: 'level' | 'gain', dir: -1 | 1) => void
   resetBoost: (which: 'level' | 'gain') => void
   save: () => void
@@ -105,14 +129,31 @@ export function mount(root: HTMLElement, actions: Actions): View {
   const playBank = must<HTMLElement>('play-bank')
   const playMode = must<HTMLElement>('play-mode')
   const playClip = must<HTMLElement>('play-clip')
-  const led1 = must<HTMLElement>('led-1')
-  const led2 = must<HTMLElement>('led-2')
+  const card1 = must<HTMLElement>('card-1')
+  const card2 = must<HTMLElement>('card-2')
+  const curve1 = must<HTMLCanvasElement>('curve-1')
+  const curve2 = must<HTMLCanvasElement>('curve-2')
   const led1State = must<HTMLElement>('led-1-state')
   const led2State = must<HTMLElement>('led-2-state')
   const orderMark = must<HTMLElement>('order-mark')
   const outValue = must<HTMLElement>('out-value')
-  const outKicker = must<HTMLElement>('out-kicker')
   const heroBase = must<HTMLElement>('hero-base')
+  const grabBar = must<HTMLElement>('grab-bar')
+  const grabTitle = must<HTMLElement>('grab-title')
+  const grabValue = must<HTMLElement>('grab-value')
+  const rideStops = must<HTMLElement>('ride-stops')
+  const expPedal = must<HTMLElement>('exp-pedal')
+  const expFill = must<HTMLElement>('exp-fill')
+  const expReadout = must<HTMLElement>('exp-readout')
+  const expScreen = must<HTMLButtonElement>('exp-screen')
+  const expMidi = must<HTMLButtonElement>('exp-midi')
+  const midiLearn = must<HTMLButtonElement>('midi-learn')
+  const midiStatus = must<HTMLElement>('midi-status')
+  const g1Value = must<HTMLElement>('g1-value')
+  const g2Value = must<HTMLElement>('g2-value')
+  const l1Value = must<HTMLElement>('l1-value')
+  const l2Value = must<HTMLElement>('l2-value')
+  const setList = must<HTMLElement>('set-list')
   const editHold = must<HTMLButtonElement>('edit-hold')
   const editLabel = must<HTMLElement>('edit-label')
   const sceneName = must<HTMLElement>('scene-name')
@@ -190,6 +231,34 @@ export function mount(root: HTMLElement, actions: Actions): View {
   bindTap(badge1, () => actions.toggleEq(eqOf(badge1)))
   bindHold(must('out-minus'), () => actions.nudgeOutput(-1))
   bindHold(must('out-plus'), () => actions.nudgeOutput(1))
+  bindHold(must('g1-minus'), () => actions.nudgeEq(1, 'gain', -1))
+  bindHold(must('g1-plus'), () => actions.nudgeEq(1, 'gain', 1))
+  bindHold(must('l1-minus'), () => actions.nudgeEq(1, 'level', -1))
+  bindHold(must('l1-plus'), () => actions.nudgeEq(1, 'level', 1))
+  bindHold(must('g2-minus'), () => actions.nudgeEq(2, 'gain', -1))
+  bindHold(must('g2-plus'), () => actions.nudgeEq(2, 'gain', 1))
+  bindHold(must('l2-minus'), () => actions.nudgeEq(2, 'level', -1))
+  bindHold(must('l2-plus'), () => actions.nudgeEq(2, 'level', 1))
+  bindHold(must('grab-minus'), () => actions.nudgeRide(-1))
+  bindHold(must('grab-plus'), () => actions.nudgeRide(1))
+  bindTap(must('grab-exit'), () => actions.exitGrab())
+  bindTap(must('grab-keep'), () => actions.keepSet())
+  bindTap(expScreen, () => actions.cycleExp('screen'))
+  bindTap(expMidi, () => actions.cycleExp('midi'))
+  bindTap(midiLearn, () => actions.learnMidi())
+  bindPedal(expPedal, (value) => actions.setExp(value))
+  bindCurve(curve1, 1)
+  bindCurve(curve2, 2)
+  rideStops.addEventListener('click', (event) => {
+    const button = (event.target as HTMLElement).closest('button')
+    const key = button?.dataset.key
+    if (key) actions.rideStop(key)
+  })
+  setList.addEventListener('click', (event) => {
+    const button = (event.target as HTMLElement).closest('button')
+    const name = button?.dataset.set
+    if (name) actions.deleteSet(name)
+  })
 
   for (const info of LOOP_INFO) {
     bindTap(must(`loop-${info.id}`), () => actions.selectLoop(info.id))
@@ -220,9 +289,28 @@ export function mount(root: HTMLElement, actions: Actions): View {
 
   let model: ViewModel | null = null
   const resize = new ResizeObserver(() => {
-    if (model?.ui === 'edit') drawViz(viz, toViz(model))
+    if (!model) return
+    if (model.ui === 'edit') drawViz(viz, toViz(model))
+    else paintCurves(model)
   })
   resize.observe(viz)
+  resize.observe(curve1)
+  resize.observe(curve2)
+
+  function bindCurve(canvas: HTMLCanvasElement, eq: FocusEq): void {
+    canvas.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return
+      const band = playBandAt(canvas, event.clientX, event.clientY)
+      if (band === null) return
+      actions.toggleRideBand(eq, band)
+    })
+  }
+
+  function paintCurves(next: ViewModel): void {
+    const selected = (eq: FocusEq) => (next.grab && next.grabEq === eq ? next.grabBands : [])
+    drawPlayCurve(curve1, next.eq1, next.sampleRate, '#3ee6a0', selected(1))
+    drawPlayCurve(curve2, next.eq2, next.sampleRate, '#ffb020', selected(2))
+  }
 
   function render(next: ViewModel): void {
     model = next
@@ -233,6 +321,8 @@ export function mount(root: HTMLElement, actions: Actions): View {
     pedal.dataset.scene = String(next.sceneIndex)
     pedal.dataset.mode = next.mode
     pedal.dataset.boosting = String(next.boosting)
+    pedal.dataset.grab = String(next.grab)
+    pedal.classList.toggle('is-grab', next.grab)
     playPanel.hidden = editing
     editPanel.hidden = !editing
 
@@ -245,14 +335,44 @@ export function mount(root: HTMLElement, actions: Actions): View {
     playMode.textContent = next.banner
     playMode.classList.toggle('boost', next.boosting)
     playOled.classList.toggle('is-boost', next.boosting)
-    paintLed(led1, led1State, 1, next)
-    paintLed(led2, led2State, 2, next)
+    paintCard(card1, led1State, 1, next)
+    paintCard(card2, led2State, 2, next)
     orderMark.textContent = next.orderLabel
     outValue.textContent = next.outputText
     outValue.classList.toggle('boost', next.boosting)
-    outKicker.textContent = next.boosting ? 'OUTPUT · BOOST' : 'OUTPUT'
     heroBase.hidden = !next.boosting
     heroBase.textContent = `SET ${next.outputBaseText}`
+    g1Value.textContent = next.eqGainText[0]
+    g2Value.textContent = next.eqGainText[1]
+    l1Value.textContent = next.eqLevelText[0]
+    l2Value.textContent = next.eqLevelText[1]
+    grabBar.hidden = !next.grab
+    grabTitle.textContent = next.grabLabel
+    grabValue.textContent = next.grabValue
+    expReadout.textContent = `${Math.round(next.expPos * 100)}%`
+    expFill.style.width = `${next.expPos * 100}%`
+    expPedal.setAttribute('aria-valuenow', String(Math.round(next.expPos * 100)))
+    expPedal.setAttribute('aria-valuetext', `${next.expScreenLabel}, ${Math.round(next.expPos * 100)} percent`)
+    expScreen.textContent = `Screen · ${next.expScreenLabel}`
+    expMidi.textContent = `MIDI · ${next.expMidiLabel}`
+    midiLearn.textContent = next.midiLearning ? 'Listening' : 'Learn'
+    midiLearn.classList.toggle('armed', next.midiLearning)
+    midiStatus.textContent = next.midiStatus
+    rideStops.innerHTML = next.rideStops
+      .map(
+        (stop) =>
+          `<button type="button" class="stop${stop.on ? ' on' : ''}" data-key="${escapeAttr(stop.key)}">${escapeText(stop.label)}</button>`,
+      )
+      .join('')
+    setList.innerHTML = next.customSets.length
+      ? next.customSets
+          .map(
+            (set) =>
+              `<div class="set-row"><span>${escapeText(set.name)}</span><button type="button" class="hw tiny" data-set="${escapeAttr(set.name)}">Drop</button></div>`,
+          )
+          .join('')
+      : '<p class="boost-note">None yet. In Play, double-tap a switch, tap bands on a curve, then Keep.</p>'
+    if (!editing) paintCurves(next)
 
     sceneName.textContent = next.sceneName
     scenePos.textContent = next.scenePos
@@ -422,13 +542,52 @@ function toViz(model: ViewModel) {
   }
 }
 
-function paintLed(root: HTMLElement, stateEl: HTMLElement, which: FocusEq, model: ViewModel): void {
+function paintCard(root: HTMLElement, stateEl: HTMLElement, which: FocusEq, model: ViewModel): void {
   const eq = which === 1 ? model.eq1 : model.eq2
   root.classList.toggle('on', eq.enabled)
-  root.classList.toggle('is-eq1', which === 1)
-  root.classList.toggle('is-eq2', which === 2)
-  stateEl.textContent = eq.enabled ? 'ON' : 'OFF'
-  root.setAttribute('aria-label', `EQ ${which} ${eq.enabled ? 'on' : 'off'}`)
+  root.classList.toggle('riding', model.grab && model.grabEq === which)
+  stateEl.textContent = eq.enabled ? 'ON' : 'BYP'
+  root.setAttribute('aria-label', `EQ ${which} ${eq.enabled ? 'on' : 'bypassed'}`)
+}
+
+function bindPedal(el: HTMLElement, onValue: (value: number) => void): void {
+  const apply = (event: PointerEvent) => {
+    const rect = el.getBoundingClientRect()
+    const span = Math.max(1, rect.width)
+    const value = Math.min(1, Math.max(0, (event.clientX - rect.left) / span))
+    onValue(value)
+  }
+  el.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    el.setPointerCapture(event.pointerId)
+    apply(event)
+  })
+  el.addEventListener('pointermove', (event) => {
+    if (!el.hasPointerCapture(event.pointerId)) return
+    apply(event)
+  })
+  el.addEventListener('keydown', (event) => {
+    if (event.code === 'ArrowLeft' || event.code === 'ArrowDown') {
+      event.preventDefault()
+      event.stopPropagation()
+      const now = Number(el.getAttribute('aria-valuenow') ?? '50')
+      onValue(Math.max(0, (now - 2) / 100))
+    } else if (event.code === 'ArrowRight' || event.code === 'ArrowUp') {
+      event.preventDefault()
+      event.stopPropagation()
+      const now = Number(el.getAttribute('aria-valuenow') ?? '50')
+      onValue(Math.min(1, (now + 2) / 100))
+    }
+  })
+}
+
+function escapeText(value: string): string {
+  return value.replace(/[&<>]/g, (char) => (char === '&' ? '&amp;' : char === '<' ? '&lt;' : '&gt;'))
+}
+
+function escapeAttr(value: string): string {
+  return escapeText(value).replace(/"/g, '&quot;')
 }
 
 function paintBadge(button: HTMLButtonElement, which: FocusEq, model: ViewModel): void {
@@ -617,20 +776,6 @@ const SHELL = `
       <div class="input-label" id="input-label"></div>
 
       <div id="play-panel" class="play-panel">
-        <div class="led-row">
-          <div class="led is-eq1" id="led-1" role="status">
-            <span class="lamp" aria-hidden="true"></span>
-            <span class="led-name">EQ 1</span>
-            <span class="led-state" id="led-1-state">ON</span>
-          </div>
-          <div class="order-mark" id="order-mark">1 → 2</div>
-          <div class="led is-eq2" id="led-2" role="status">
-            <span class="lamp" aria-hidden="true"></span>
-            <span class="led-name">EQ 2</span>
-            <span class="led-state" id="led-2-state">OFF</span>
-          </div>
-        </div>
-
         <div class="oled play-screen" id="play-oled">
           <div class="oled-glass play-glass">
             <div class="play-meta">
@@ -641,6 +786,25 @@ const SHELL = `
               </span>
             </div>
             <div class="play-scene" id="play-scene" aria-live="polite"></div>
+            <div class="curve-row">
+              <div class="curve-card is-eq1" id="card-1">
+                <div class="curve-head">
+                  <span class="lamp" aria-hidden="true"></span>
+                  <span class="led-name">EQ 1</span>
+                  <span class="led-state" id="led-1-state">ON</span>
+                </div>
+                <canvas class="play-curve" id="curve-1" aria-label="EQ 1 curve. Tap a band to ride it."></canvas>
+              </div>
+              <div class="order-mark" id="order-mark">1 → 2</div>
+              <div class="curve-card is-eq2" id="card-2">
+                <div class="curve-head">
+                  <span class="lamp" aria-hidden="true"></span>
+                  <span class="led-name">EQ 2</span>
+                  <span class="led-state" id="led-2-state">BYP</span>
+                </div>
+                <canvas class="play-curve" id="curve-2" aria-label="EQ 2 curve. Tap a band to ride it."></canvas>
+              </div>
+            </div>
             <div class="meters play-meters" aria-hidden="true">
               <div class="meter">
                 <span>OUT</span>
@@ -652,20 +816,75 @@ const SHELL = `
           </div>
         </div>
 
-        <div class="hero">
-          <div class="hero-kicker" id="out-kicker">OUTPUT</div>
-          <div class="hero-row">
-            <button type="button" class="hw hero-btn" id="out-minus" aria-label="Decrease output level">−</button>
-            <div class="hero-value" id="out-value">0.0 dB</div>
-            <button type="button" class="hw hero-btn" id="out-plus" aria-label="Increase output level">+</button>
+        <div class="drive-grid">
+          <div class="drive-col">
+            <div class="mini-row">
+              <span>Gain</span>
+              <button type="button" class="hw tiny" id="g1-minus" aria-label="Decrease EQ 1 gain">−</button>
+              <span class="mini-value" id="g1-value">0.0</span>
+              <button type="button" class="hw tiny" id="g1-plus" aria-label="Increase EQ 1 gain">+</button>
+            </div>
+            <div class="mini-row">
+              <span>Vol</span>
+              <button type="button" class="hw tiny" id="l1-minus" aria-label="Decrease EQ 1 volume">−</button>
+              <span class="mini-value" id="l1-value">0.0</span>
+              <button type="button" class="hw tiny" id="l1-plus" aria-label="Increase EQ 1 volume">+</button>
+            </div>
           </div>
+          <div class="drive-col">
+            <div class="mini-row">
+              <span>Gain</span>
+              <button type="button" class="hw tiny" id="g2-minus" aria-label="Decrease EQ 2 gain">−</button>
+              <span class="mini-value" id="g2-value">0.0</span>
+              <button type="button" class="hw tiny" id="g2-plus" aria-label="Increase EQ 2 gain">+</button>
+            </div>
+            <div class="mini-row">
+              <span>Vol</span>
+              <button type="button" class="hw tiny" id="l2-minus" aria-label="Decrease EQ 2 volume">−</button>
+              <span class="mini-value" id="l2-value">0.0</span>
+              <button type="button" class="hw tiny" id="l2-plus" aria-label="Increase EQ 2 volume">+</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="grab-bar" id="grab-bar" hidden>
+          <div class="grab-head">
+            <span id="grab-title">Ride</span>
+            <button type="button" class="hw tiny" id="grab-exit">Exit</button>
+          </div>
+          <div class="ride-stops" id="ride-stops"></div>
+          <div class="mini-row grab-nudge">
+            <button type="button" class="hw tiny" id="grab-minus" aria-label="Cut the riding bands">−</button>
+            <span class="mini-value" id="grab-value">0.0 dB</span>
+            <button type="button" class="hw tiny" id="grab-plus" aria-label="Boost the riding bands">+</button>
+            <button type="button" class="hw tiny" id="grab-keep">Keep</button>
+          </div>
+        </div>
+
+        <div class="exp-box">
+          <div class="exp-line">
+            <span class="exp-kicker">Pedal</span>
+            <span id="exp-readout">50%</span>
+            <button type="button" class="hw tiny" id="out-minus" aria-label="Decrease master output">−</button>
+            <span class="mini-value" id="out-value">0.0 dB</span>
+            <button type="button" class="hw tiny" id="out-plus" aria-label="Increase master output">+</button>
+          </div>
+          <div class="exp-pedal" id="exp-pedal" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-label="Expression pedal. Bracket keys move it.">
+            <div class="exp-fill" id="exp-fill"></div>
+          </div>
+          <div class="exp-assign">
+            <button type="button" class="hw tiny assign" id="exp-screen">Screen · EQ1 Vol</button>
+            <button type="button" class="hw tiny assign" id="exp-midi">MIDI · EQ1 Gain</button>
+            <button type="button" class="hw tiny" id="midi-learn">Learn</button>
+          </div>
+          <div class="midi-status" id="midi-status"></div>
           <div class="hero-base" id="hero-base" hidden>SET 0.0 dB</div>
         </div>
       </div>
 
       <div id="edit-panel" class="edit-panel" hidden>
         <button type="button" class="hw back-play" id="back-play">Back to Play</button>
-        <p class="edit-note">Bands, gain, level, order, scenes, and the hold boost. The loop keeps playing.</p>
+        <p class="edit-note">Bands, gain, level, order, scenes, boost, and saved band sets. The loop keeps playing.</p>
 
         <div class="oled" id="edit-oled">
           <div class="oled-glass">
@@ -756,6 +975,11 @@ const SHELL = `
               <button type="button" class="hw" id="boost-gain-plus" aria-label="Increase boost gain">+</button>
               <button type="button" class="hw" id="boost-gain-zero" aria-label="Reset boost gain">=</button>
             </div>
+          </div>
+          <div class="boost-box">
+            <div class="boost-title">Band sets</div>
+            <p class="boost-note">Lows, Mids, and Highs are always on the Play face. Custom sets belong to this scene.</p>
+            <div id="set-list"></div>
           </div>
           <div class="row save-row">
             <button type="button" class="hw" id="save">SAVE</button>
