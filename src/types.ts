@@ -104,6 +104,19 @@ export interface Scene {
   expScreen?: ExpTarget
   /** MIDI expression CC target. Older saves omit this. */
   expMidi?: ExpTarget
+  /**
+   * When false, recalling this preset leaves EQ 1 as it is.
+   * Missing means included, so older saves recall both blocks.
+   */
+  eq1Included?: boolean
+  /** When false, recalling this preset leaves EQ 2 as it is. */
+  eq2Included?: boolean
+}
+
+export interface LiveSound {
+  eq1: EqState
+  eq2: EqState
+  order: Order
 }
 
 export interface SavedRig {
@@ -124,6 +137,8 @@ export interface SavedRig {
   midiCc: number
   /** Learned expression channel, 1–16. */
   midiChannel: number
+  /** Sounding state. Older saves omit this and use the active preset. */
+  live?: LiveSound
 }
 
 export interface Transport {
@@ -188,5 +203,7 @@ export function cloneScene(scene: Scene): Scene {
     bandSets: (scene.bandSets ?? []).map((set) => ({ name: set.name, bands: [...set.bands] })),
     expScreen: scene.expScreen ?? DEFAULT_EXP_SCREEN,
     expMidi: scene.expMidi ?? DEFAULT_EXP_MIDI,
+    eq1Included: scene.eq1Included !== false,
+    eq2Included: scene.eq2Included !== false,
   }
 }
