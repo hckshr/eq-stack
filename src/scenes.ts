@@ -13,6 +13,7 @@ import {
   OUTPUT_MAX,
   OUTPUT_MIN,
   clamp,
+  cloneEq,
   cloneScene,
   emptyBands,
   isExpTarget,
@@ -20,6 +21,7 @@ import {
   type BandSet,
   type EqState,
   type ExpTarget,
+  type LiveSound,
   type SavedRig,
   type Scene,
 } from './types'
@@ -101,6 +103,8 @@ function normalizeScene(scene: Scene): Scene {
     bandSets: readSets(scene.bandSets),
     expScreen: readTarget(scene.expScreen, DEFAULT_EXP_SCREEN),
     expMidi: readTarget(scene.expMidi, DEFAULT_EXP_MIDI),
+    eq1Included: scene.eq1Included !== false,
+    eq2Included: scene.eq2Included !== false,
   }
 }
 
@@ -193,6 +197,7 @@ export function loadRig(): SavedRig | null {
       boostGain: readScaled(data.boostGain, BOOST_GAIN_MIN, BOOST_GAIN_MAX, DEFAULT_BOOST_GAIN),
       midiCc: readInt(data.midiCc, 0, 127, DEFAULT_MIDI_CC),
       midiChannel: readInt(data.midiChannel, 1, 16, DEFAULT_MIDI_CHANNEL),
+      live: readLive(data.live),
     }
   } catch {
     return null
@@ -208,6 +213,14 @@ function readScaled(value: unknown, min: number, max: number, fallback: number):
 function readInt(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
   return clamp(Math.round(value), min, max)
+}
+
+function readLive(value: unknown): LiveSound | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const live = value as LiveSound
+  if (!isEq(live.eq1) || !isEq(live.eq2)) return undefined
+  if (live.order !== '1>2' && live.order !== '2>1') return undefined
+  return { eq1: cloneEq(live.eq1), eq2: cloneEq(live.eq2), order: live.order }
 }
 
 export function saveRig(rig: SavedRig): boolean {
@@ -226,6 +239,9 @@ export function saveRig(rig: SavedRig): boolean {
       boostGain: rig.boostGain,
       midiCc: rig.midiCc,
       midiChannel: rig.midiChannel,
+      live: rig.live
+        ? { eq1: cloneEq(rig.live.eq1), eq2: cloneEq(rig.live.eq2), order: rig.live.order }
+        : undefined,
     }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
     return true

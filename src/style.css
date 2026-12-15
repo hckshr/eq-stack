@@ -382,9 +382,14 @@ button, input { font: inherit; color: inherit; }
 #play-bank {
   color: var(--phosphor);
   font-weight: 750;
+  white-space: nowrap;
 }
 
-#play-mode { color: var(--phosphor-dim); white-space: nowrap; }
+#play-mode {
+  color: var(--phosphor-dim);
+  white-space: nowrap;
+  text-align: right;
+}
 
 #play-mode.boost {
   color: #ffd36a;
@@ -1092,8 +1097,39 @@ button, input { font: inherit; color: inherit; }
 
 .stomps {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.boost-hold {
+  width: 100%;
+  min-height: 34px;
+  margin-bottom: 6px;
+}
+
+.boost-hold.boosting,
+.boost-hold[aria-pressed="true"] {
+  background: linear-gradient(#6a4a12, #3a280c);
+  color: #ffe7b0;
+  border-color: #e2b15a;
+}
+
+.set-flag {
+  display: none;
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: #ffe7b0;
+}
+
+.curve-card.stored .set-flag { display: inline; }
+
+.stomp-col.stored .stomp-caption {
+  box-shadow:
+    inset 0 -3px 0 #e2b15a,
+    inset 0 1px 0 rgba(255, 255, 255, 0.75),
+    0 1px 2px rgba(0, 0, 0, 0.45);
 }
 
 .stomp-col {
@@ -1108,6 +1144,7 @@ button, input { font: inherit; color: inherit; }
 .stomp-col[data-led="a"] { --led: var(--led-a); }
 .stomp-col[data-led="b"] { --led: var(--led-b); }
 .stomp-col[data-led="c"] { --led: var(--led-c); }
+.stomp-col[data-led="d"] { --led: #7ec8ff; }
 
 .stomp-caption {
   width: 100%;
@@ -1119,7 +1156,7 @@ button, input { font: inherit; color: inherit; }
   padding: 5px 4px;
   background: var(--tape);
   color: #161616;
-  font-size: 13px;
+  font-size: 11px;
   font-weight: 800;
   line-height: 1.15;
   letter-spacing: 0.02em;
@@ -1137,6 +1174,14 @@ button, input { font: inherit; color: inherit; }
     0 1px 2px rgba(0, 0, 0, 0.45);
 }
 
+.stomp-col.lit.stored .stomp-caption {
+  box-shadow:
+    inset 4px 0 0 var(--led),
+    inset 0 -3px 0 #e2b15a,
+    inset 0 1px 0 rgba(255, 255, 255, 0.75),
+    0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
 .stomp-col.held .stomp-caption {
   box-shadow:
     inset 0 0 0 2px #ffc53d,
@@ -1145,7 +1190,7 @@ button, input { font: inherit; color: inherit; }
 
 .stomp {
   position: relative;
-  width: min(92px, 100%);
+  width: min(74px, 100%);
   aspect-ratio: 1;
   height: auto;
   border: 0;
@@ -1161,6 +1206,7 @@ button, input { font: inherit; color: inherit; }
 .stomp[data-led="a"] { --led: var(--led-a); }
 .stomp[data-led="b"] { --led: var(--led-b); }
 .stomp[data-led="c"] { --led: var(--led-c); }
+.stomp[data-led="d"] { --led: #7ec8ff; }
 
 .halo, .cap { pointer-events: none; }
 

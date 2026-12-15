@@ -21,6 +21,7 @@ import {
   OUTPUT_MIN,
   PARAMS,
   clamp,
+  cloneEq,
   emptyBands,
   expLabel,
   formatDb,
@@ -36,14 +37,14 @@ import {
   type UiMode,
   type ViewMode,
 } from './types'
-import { STOMP_HOLD_MS, mount, type ViewModel } from './view'
+import { mount, type ViewModel } from './view'
 
 const STEP = 0.5
-const CHORD_MS = 280
-const DOUBLE_MS = 340
 const engine = new PedalEngine()
 const loaded = loadRig()
 const scenes = loaded?.scenes ?? createFactoryScenes()
+const boot = scenes[loaded?.active ?? 0] ?? scenes[0]
+const bootLive = loaded?.live
 
 const state = {
   scenes,
@@ -73,11 +74,14 @@ const state = {
   midiInputs: 0,
   midiGate: 'idle' as 'idle' | 'unsupported' | 'blocked' | 'ready',
   boosting: false,
-  boostHeld: [false, false, false] as [boolean, boolean, boolean],
+  liveEq1: cloneEq(bootLive?.eq1 ?? boot.eq1),
+  liveEq2: cloneEq(bootLive?.eq2 ?? boot.eq2),
+  liveOrder: bootLive?.order ?? boot.order,
   savedKey: scenesFingerprint(scenes),
   savedOutput: loaded?.output ?? DEFAULT_OUTPUT,
   savedBoostLevel: loaded?.boostLevel ?? DEFAULT_BOOST_LEVEL,
   savedBoostGain: loaded?.boostGain ?? DEFAULT_BOOST_GAIN,
+  savedLive: '',
   status: 'READY',
   confirm: null as 'overwrite' | 'factory' | null,
   loop: 'clean' as LoopId | 'take',
@@ -87,13 +91,16 @@ const state = {
   power: false,
 }
 
+state.savedLive = liveFingerprint()
+
 let take: AudioBuffer | null = null
 let statusTimer = 0
 let confirmTimer = 0
-let lastStomp: { sw: number; at: number; prev: number } | null = null
-let lastDouble: { sw: number; at: number } | null = null
-const keyTimers = new Map<number, number>()
-const keyHolding = new Set<number>()
+type Sw = 0 | 1 | 2 | 3
+const switchDepth = [0, 0, 0, 0]
+const switchAte = [false, false, false, false]
+let comboEq1 = false
+let comboEq2 = false
 
 const view = mount(document.getElementById('app')!, {
   cycleParam: (dir) => {
@@ -108,6 +115,7 @@ const view = mount(document.getElementById('app')!, {
   },
   flatten: () => {
     focused().bands = emptyBands()
+    mirror(state.focus)
     pushAudio()
     setStatus(`EQ ${state.focus} FLAT`, 1100)
   },
@@ -115,18 +123,8 @@ const view = mount(document.getElementById('app')!, {
     state.focus = eq
     render()
   },
-  toggleEq: (eq) => {
-    const block = eq === 1 ? current().eq1 : current().eq2
-    block.enabled = !block.enabled
-    state.focus = eq
-    pushAudio()
-    setStatus(`EQ ${eq} ${block.enabled ? 'ON' : 'OFF'}`, 1000)
-  },
-  swapOrder: () => {
-    current().order = current().order === '1>2' ? '2>1' : '1>2'
-    pushAudio()
-    setStatus(current().order === '1>2' ? 'ORDER 1 → 2' : 'ORDER 2 → 1', 1200)
-  },
+  toggleEq: (eq) => toggleEnabled(eq),
+  swapOrder: () => swapLive(),
   toggleView: () => {
     state.view = state.view === 'focus' ? 'stack' : 'focus'
     render()
@@ -136,14 +134,9 @@ const view = mount(document.getElementById('app')!, {
     pushAudio()
     setStatus(state.amp ? 'AMP + CAB' : 'AMP OFF', 1000)
   },
-  setMode: (mode) => {
-    state.mode = mode
-    setStatus(mode === 'scene' ? 'SCENE JUMP' : 'STOMP + SCENE', 1200)
-  },
-  bank: () => toggleBank(true),
-  foot: (index) => onFootTap(index),
-  boostDown: (index) => boostDown(index),
-  boostUp: (index) => boostUp(index),
+  switchDown: (index) => switchDown(index),
+  switchUp: (index) => switchUp(index),
+  boostSet: (on) => boostSet(on),
   setUi: (ui) => setUi(ui),
   editHint: () => setStatus('HOLD TO EDIT', 1000),
   nudgeOutput: (dir) => nudgeOutput(dir),
@@ -320,14 +313,15 @@ window.addEventListener('keydown', (event) => {
   const stomp = stompIndex(code)
   if (stomp !== null) {
     event.preventDefault()
-    if (keyTimers.has(stomp) || keyHolding.has(stomp)) return
+    if (event.repeat || switchDepth[stomp] > 0) return
     view.setKeyDown(stomp, true)
-    const timer = window.setTimeout(() => {
-      keyTimers.delete(stomp)
-      keyHolding.add(stomp)
-      boostDown(stomp)
-    }, STOMP_HOLD_MS)
-    keyTimers.set(stomp, timer)
+    switchDown(stomp)
+    return
+  }
+  if (code === 'KeyB') {
+    event.preventDefault()
+    if (event.repeat) return
+    boostSet(true)
     return
   }
   if (code === 'KeyD') {
@@ -348,21 +342,14 @@ window.addEventListener('keydown', (event) => {
 })
 
 window.addEventListener('keyup', (event) => {
+  if (event.code === 'KeyB') {
+    boostSet(false)
+    return
+  }
   const stomp = stompIndex(event.code)
   if (stomp === null) return
   view.setKeyDown(stomp, false)
-  const timer = keyTimers.get(stomp)
-  if (timer) {
-    window.clearTimeout(timer)
-    keyTimers.delete(stomp)
-    view.flashStomp(stomp)
-    onFootTap(stomp)
-    return
-  }
-  if (keyHolding.has(stomp)) {
-    keyHolding.delete(stomp)
-    boostUp(stomp)
-  }
+  switchUp(stomp)
 })
 
 window.addEventListener('blur', () => releaseAllBoosts())
@@ -388,6 +375,7 @@ function nudgeParam(dir: -1 | 1): void {
   if (param.kind === 'gain') eq.gain = clamp(roundTo(eq.gain + dir * STEP, STEP), 0, 10)
   else if (param.kind === 'level') eq.level = clamp(roundTo(eq.level + dir * STEP, STEP), -15, 15)
   else eq.bands[param.band ?? 0] = clamp(roundTo(eq.bands[param.band ?? 0] + dir * STEP, STEP), -15, 15)
+  mirror(state.focus)
   pushAudio()
   render()
 }
@@ -398,6 +386,7 @@ function resetParam(): void {
   if (param.kind === 'gain') eq.gain = 0
   else if (param.kind === 'level') eq.level = 0
   else eq.bands[param.band ?? 0] = 0
+  mirror(state.focus)
   pushAudio()
   render()
 }
@@ -439,65 +428,121 @@ function setUi(ui: UiMode): void {
   if (ui === 'play') window.scrollTo(0, 0)
 }
 
-function stompIndex(code: string): 0 | 1 | 2 | null {
+function stompIndex(code: string): Sw | null {
   if (code === 'Digit1' || code === 'Numpad1') return 0
   if (code === 'Digit2' || code === 'Numpad2') return 1
   if (code === 'Digit3' || code === 'Numpad3') return 2
+  if (code === 'Digit4' || code === 'Numpad4') return 3
   return null
 }
 
-function boostDown(index: 0 | 1 | 2): void {
-  if (state.boostHeld[index]) return
-  state.boostHeld[index] = true
-  state.boosting = true
-  pushAudio()
-  render()
-}
-
-function boostUp(index: 0 | 1 | 2): void {
-  if (!state.boostHeld[index]) return
-  state.boostHeld[index] = false
-  state.boosting = state.boostHeld.some(Boolean)
+function boostSet(on: boolean): void {
+  if (state.boosting === on) return
+  state.boosting = on
   pushAudio()
   render()
 }
 
 function releaseAllBoosts(): void {
-  for (const index of [0, 1, 2] as const) {
-    const timer = keyTimers.get(index)
-    if (timer) window.clearTimeout(timer)
-    keyTimers.delete(index)
-    keyHolding.delete(index)
-    state.boostHeld[index] = false
-  }
+  switchDepth.fill(0)
+  switchAte.fill(false)
+  comboEq1 = false
+  comboEq2 = false
   view.clearKeyHolds()
-  if (!state.boosting) return
+  if (!state.boosting) {
+    render()
+    return
+  }
   state.boosting = false
   pushAudio()
   render()
 }
 
-function onFootTap(sw: 0 | 1 | 2): void {
-  const now = performance.now()
-  if (state.grab) {
-    if (lastDouble && lastDouble.sw === sw && now - lastDouble.at < DOUBLE_MS) {
-      lastDouble = null
-      exitGrab()
+function switchDown(index: Sw): void {
+  switchDepth[index] += 1
+  if (switchDepth[index] !== 1) return
+  considerCombo()
+}
+
+function switchUp(index: Sw): void {
+  if (switchDepth[index] === 0) return
+  switchDepth[index] -= 1
+  if (switchDepth[index] > 0) return
+  const ate = switchAte[index]
+  switchAte[index] = false
+  if (!down(0) || !down(3)) comboEq1 = false
+  if (!down(1) || !down(3)) comboEq2 = false
+  if (!ate) onSwitch(index)
+}
+
+function down(index: Sw): boolean {
+  return switchDepth[index] > 0
+}
+
+function considerCombo(): void {
+  if (!down(3)) return
+  if (down(0) && !comboEq1) {
+    comboEq1 = true
+    switchAte[0] = true
+    switchAte[3] = true
+    toggleInclude(1)
+  }
+  if (down(1) && !comboEq2) {
+    comboEq2 = true
+    switchAte[1] = true
+    switchAte[3] = true
+    toggleInclude(2)
+  }
+}
+
+function onSwitch(index: Sw): void {
+  if (index === 0) toggleEnabled(1)
+  else if (index === 1) toggleEnabled(2)
+  else if (index === 2) swapLive()
+  else cyclePreset()
+}
+
+function toggleEnabled(eq: FocusEq): void {
+  const block = eq === 1 ? state.liveEq1 : state.liveEq2
+  block.enabled = !block.enabled
+  state.focus = eq
+  mirror(eq)
+  pushAudio()
+  setStatus(`EQ ${eq} ${block.enabled ? 'ON' : 'OFF'}`, 1000)
+}
+
+function swapLive(): void {
+  state.liveOrder = state.liveOrder === '1>2' ? '2>1' : '1>2'
+  current().order = state.liveOrder
+  pushAudio()
+  setStatus(state.liveOrder === '1>2' ? '1 → 2' : '2 → 1', 1200)
+}
+
+function cyclePreset(): void {
+  recall((state.active + 1) % 6, true)
+}
+
+function toggleInclude(eq: FocusEq): void {
+  const scene = current()
+  if (eq === 1) {
+    if (scene.eq1Included !== false) {
+      scene.eq1Included = false
+      setStatus('EQ 1 CLEARED', 1400)
       return
     }
-    lastDouble = { sw, at: now }
-    if (sw === 2) exitGrab()
-    else stepRide(sw === 0 ? -1 : 1)
+    scene.eq1 = cloneEq(state.liveEq1)
+    scene.eq1Included = true
+    setStatus('EQ 1 SAVED', 1400)
     return
   }
-  if (lastDouble && lastDouble.sw === sw && now - lastDouble.at < DOUBLE_MS) {
-    lastDouble = null
-    lastStomp = null
-    enterGrab(state.focus, 'b3')
+  if (scene.eq2Included !== false) {
+    scene.eq2Included = false
+    setStatus('EQ 2 CLEARED', 1400)
     return
   }
-  lastDouble = { sw, at: now }
-  onFoot(sw)
+  scene.eq2 = cloneEq(state.liveEq2)
+  scene.eq2Included = true
+  setStatus('EQ 2 SAVED', 1400)
 }
 
 function enterGrab(eq: FocusEq, key: string): void {
@@ -561,29 +606,32 @@ function toggleRideBand(eq: FocusEq, band: number): void {
 
 function nudgeRide(dir: -1 | 1): void {
   if (!state.grab) return
-  const eq = state.grabEq === 1 ? current().eq1 : current().eq2
+  const eq = state.grabEq === 1 ? state.liveEq1 : state.liveEq2
   for (const index of bandsFor(current(), state.grabKey, state.series)) {
     eq.bands[index] = clamp(roundTo((eq.bands[index] ?? 0) + dir * STEP, STEP), -15, 15)
   }
   state.expAnchor = null
+  mirror(state.grabEq)
   pushAudio()
   render()
 }
 
 function zeroRide(): void {
   if (!state.grab) return
-  const eq = state.grabEq === 1 ? current().eq1 : current().eq2
+  const eq = state.grabEq === 1 ? state.liveEq1 : state.liveEq2
   for (const index of bandsFor(current(), state.grabKey, state.series)) eq.bands[index] = 0
   state.expAnchor = null
+  mirror(state.grabEq)
   pushAudio()
   render()
 }
 
 function nudgeEq(eqNum: FocusEq, kind: 'gain' | 'level', dir: -1 | 1): void {
-  const eq = eqNum === 1 ? current().eq1 : current().eq2
+  const eq = eqNum === 1 ? state.liveEq1 : state.liveEq2
   if (kind === 'gain') eq.gain = clamp(roundTo(eq.gain + dir * STEP, STEP), 0, 10)
   else eq.level = clamp(roundTo(eq.level + dir * STEP, STEP), -15, 15)
   state.focus = eqNum
+  mirror(eqNum)
   pushAudio()
   render()
 }
@@ -655,12 +703,13 @@ function applyTarget(target: ExpTarget, amount: number): void {
     applyBandPedal(amount)
     return
   }
-  const scene = current()
-  if (target === 'eq1.gain') scene.eq1.gain = gainFromPedal(amount)
-  else if (target === 'eq1.level') scene.eq1.level = dbFromPedal(amount)
-  else if (target === 'eq2.gain') scene.eq2.gain = gainFromPedal(amount)
-  else if (target === 'eq2.level') scene.eq2.level = dbFromPedal(amount)
+  if (target === 'eq1.gain') state.liveEq1.gain = gainFromPedal(amount)
+  else if (target === 'eq1.level') state.liveEq1.level = dbFromPedal(amount)
+  else if (target === 'eq2.gain') state.liveEq2.gain = gainFromPedal(amount)
+  else if (target === 'eq2.level') state.liveEq2.level = dbFromPedal(amount)
   else state.output = dbFromPedal(amount)
+  if (target.startsWith('eq1')) mirror(1)
+  else if (target.startsWith('eq2')) mirror(2)
   pushAudio()
   render()
 }
@@ -674,7 +723,7 @@ function dbFromPedal(amount: number): number {
 }
 
 function applyBandPedal(amount: number): void {
-  const eq = state.grabEq === 1 ? current().eq1 : current().eq2
+  const eq = state.grabEq === 1 ? state.liveEq1 : state.liveEq2
   const selected = bandsFor(current(), state.grabKey, state.series)
   if (!state.expAnchor) {
     state.expAnchor = { t: amount, bases: [...eq.bands] }
@@ -686,19 +735,20 @@ function applyBandPedal(amount: number): void {
     const base = state.expAnchor.bases[index] ?? 0
     eq.bands[index] = clamp(roundTo(base + delta, 0.1), -15, 15)
   }
+  mirror(state.grabEq)
   pushAudio()
   render()
 }
 
 function normalizeTarget(target: ExpTarget): number {
   const scene = current()
-  if (target === 'eq1.gain') return scene.eq1.gain / 10
-  if (target === 'eq2.gain') return scene.eq2.gain / 10
-  if (target === 'eq1.level') return (scene.eq1.level + 15) / 30
-  if (target === 'eq2.level') return (scene.eq2.level + 15) / 30
+  if (target === 'eq1.gain') return state.liveEq1.gain / 10
+  if (target === 'eq2.gain') return state.liveEq2.gain / 10
+  if (target === 'eq1.level') return (state.liveEq1.level + 15) / 30
+  if (target === 'eq2.level') return (state.liveEq2.level + 15) / 30
   if (target === 'output') return (state.output + 15) / 30
   if (target === 'bands' && state.grab) {
-    const eq = state.grabEq === 1 ? scene.eq1 : scene.eq2
+    const eq = state.grabEq === 1 ? state.liveEq1 : state.liveEq2
     const selected = bandsFor(scene, state.grabKey, state.series)
     const average = selected.reduce((sum, index) => sum + (eq.bands[index] ?? 0), 0) / selected.length
     return (average + 15) / 30
@@ -773,61 +823,19 @@ function onMidi(event: MIDIMessageEvent): void {
   applyTarget(target, amount)
 }
 
-function onFoot(sw: 0 | 1 | 2): void {
-  if (state.mode === 'scene') {
-    const now = performance.now()
-    if (lastStomp && now - lastStomp.at < CHORD_MS && bankChord(lastStomp.sw, sw)) {
-      state.active = lastStomp.prev
-      lastStomp = null
-      toggleBank(true)
-      return
-    }
-    lastStomp = { sw, at: now, prev: state.active }
-    const bank = state.active < 3 ? 0 : 1
-    recall(bank * 3 + sw, true)
-    return
-  }
-  if (sw === 0) {
-    const block = current().eq1
-    block.enabled = !block.enabled
-    state.focus = 1
-    pushAudio()
-    setStatus(`EQ 1 ${block.enabled ? 'ON' : 'OFF'}`, 900)
-    return
-  }
-  if (sw === 1) {
-    const block = current().eq2
-    block.enabled = !block.enabled
-    state.focus = 2
-    pushAudio()
-    setStatus(`EQ 2 ${block.enabled ? 'ON' : 'OFF'}`, 900)
-    return
-  }
-  recall((state.active + 1) % 6, true)
-}
-
-function bankChord(a: number, b: number): boolean {
-  const low = Math.min(a, b)
-  const high = Math.max(a, b)
-  return (low === 0 && high === 1) || (low === 1 && high === 2)
-}
-
-function toggleBank(announce: boolean): void {
-  const slot = state.active % 3
-  const nextBank = state.active < 3 ? 1 : 0
-  recall(nextBank * 3 + slot, false)
-  if (announce) setStatus(`BANK ${nextBank + 1}`, 1200)
-}
-
 function recall(index: number, announce: boolean): void {
   const next = ((index % 6) + 6) % 6
+  const scene = state.scenes[next]
   const changed = state.active !== next
+  if (scene.eq1Included !== false) state.liveEq1 = cloneEq(scene.eq1)
+  if (scene.eq2Included !== false) state.liveEq2 = cloneEq(scene.eq2)
+  state.liveOrder = scene.order
   state.active = next
   state.midiCaught = false
   state.midiLast = null
   state.expAnchor = null
   pushAudio()
-  if (announce) setStatus(current().name.toUpperCase(), 1200)
+  if (announce) setStatus(`PRESET ${next + 1}`, 1400)
   else render()
   if (changed) view.flashScene()
 }
@@ -837,16 +845,21 @@ function current(): Scene {
 }
 
 function focused() {
-  return state.focus === 1 ? current().eq1 : current().eq2
+  return state.focus === 1 ? state.liveEq1 : state.liveEq2
+}
+
+function mirror(which?: FocusEq): void {
+  const scene = current()
+  if ((which === undefined || which === 1) && scene.eq1Included !== false) scene.eq1 = cloneEq(state.liveEq1)
+  if ((which === undefined || which === 2) && scene.eq2Included !== false) scene.eq2 = cloneEq(state.liveEq2)
 }
 
 function pushAudio(): void {
-  const scene = current()
   engine.sync({
-    order: scene.order,
+    order: state.liveOrder,
     amp: state.amp,
-    eq1: scene.eq1,
-    eq2: scene.eq2,
+    eq1: state.liveEq1,
+    eq2: state.liveEq2,
     outputDb: state.output,
     boostActive: state.boosting,
     boostLevel: state.boostLevel,
@@ -868,6 +881,7 @@ function persist(): boolean {
     boostGain: state.boostGain,
     midiCc: state.midiCc,
     midiChannel: state.midiChannel,
+    live: { eq1: cloneEq(state.liveEq1), eq2: cloneEq(state.liveEq2), order: state.liveOrder },
   })
   if (ok) {
     state.savedKey = scenesFingerprint(state.scenes)
@@ -876,6 +890,7 @@ function persist(): boolean {
     state.savedBoostGain = state.boostGain
     state.savedMidiCc = state.midiCc
     state.savedMidiChannel = state.midiChannel
+    state.savedLive = liveFingerprint()
   }
   return ok
 }
@@ -887,8 +902,13 @@ function isDirty(): boolean {
     state.boostLevel !== state.savedBoostLevel ||
     state.boostGain !== state.savedBoostGain ||
     state.midiCc !== state.savedMidiCc ||
-    state.midiChannel !== state.savedMidiChannel
+    state.midiChannel !== state.savedMidiChannel ||
+    liveFingerprint() !== state.savedLive
   )
+}
+
+function liveFingerprint(): string {
+  return JSON.stringify({ eq1: state.liveEq1, eq2: state.liveEq2, order: state.liveOrder })
 }
 
 function setStatus(text: string, ms: number | null): void {
@@ -1014,51 +1034,47 @@ function banner(): string {
   if (state.grab) return 'RIDE'
   const named = current().name.toUpperCase()
   if (state.status !== 'READY' && state.status !== 'PLAY' && state.status !== named) return state.status
-  return state.mode === 'scene' ? 'SCENE JUMP' : 'STOMP + SCENE'
+  return state.liveOrder === '1>2' ? '1 → 2' : '2 → 1'
 }
 
 function toModel(): ViewModel {
   const scene = current()
   const eq = focused()
   const param = PARAMS[state.param]
-  const bank = state.active < 3 ? 0 : 1
-  const slot = state.active % 3
   const loopTitle =
     state.loop === 'take' ? 'Take' : (LOOP_INFO.find((item) => item.id === state.loop)?.title ?? 'Clean Chords')
   return {
     ui: state.ui,
     sceneName: scene.name,
     sceneIndex: state.active,
-    scenePos: `BANK ${bank + 1} · ${'ABC'[slot]}`,
+    scenePos: `PRESET ${state.active + 1}`,
     banner: banner(),
     status: state.status,
-    order: scene.order,
-    orderLabel: scene.order === '1>2' ? '1 → 2' : '2 → 1',
+    order: state.liveOrder,
+    orderLabel: state.liveOrder === '1>2' ? '1 → 2' : '2 → 1',
     focus: state.focus,
-    eq1: scene.eq1,
-    eq2: scene.eq2,
+    eq1: state.liveEq1,
+    eq2: state.liveEq2,
     paramIndex: state.param,
     paramLabel: param.label,
     paramValue: param.kind === 'gain' ? formatGain(eq.gain) : paramValue(eq, param),
     selectedBand: param.kind === 'band' ? (param.band ?? null) : null,
     view: state.view,
     mode: state.mode,
-    bankLabel: `BANK ${bank + 1}`,
+    bankLabel: `PRESET ${state.active + 1}`,
     amp: state.amp,
     dirty: isDirty(),
     confirm: state.confirm,
-    stomps: stompModels(bank, slot),
+    stomps: stompModels(),
     hint: state.grab
-      ? 'Tap bands to stack a set · A/B move · C or double-tap exits'
-      : state.mode === 'scene'
-        ? 'Hold boosts · double-tap a switch to ride bands · A+B changes bank'
-        : 'Hold boosts · double-tap a switch to ride bands',
+      ? 'Tap curves to stack bands · left/right moves · D or esc exits'
+      : '1 EQ1 · 2 EQ2 · 3 swap · 4 next preset · hold 1+4 or 2+4 to save or clear',
     keys:
       state.ui === 'play'
         ? state.grab
-          ? 'left/right band · up/down cut · [ ] pedal · 0 zero · D or esc exit · 1 2 3 feet'
-          : '1 2 3 stomp · hold boost · double-tap ride · up/down output · [ ] pedal · D ride · E edit'
-        : 'left/right param · up/down value · 0 reset · 1 2 3 stomp · space play · esc play',
+          ? 'left/right band · up/down cut · [ ] pedal · 0 zero · D or esc exit · B boost'
+          : '1–4 switches · hold 1+4 or 2+4 save/clear · B boost · D ride · [ ] pedal · E edit'
+        : 'left/right param · up/down value · 0 reset · 1–4 switches · B boost · space play · esc play',
     inputLabel: state.recording ? 'RECORDING · MIC IS NOT MONITORED' : state.playing ? `INPUT · ${loopTitle}` : loopTitle,
     loop: state.loop,
     playing: state.playing,
@@ -1076,8 +1092,10 @@ function toModel(): ViewModel {
     grabBands: state.grab ? bandsFor(scene, state.grabKey, state.series) : [],
     grabLabel: state.grab ? `EQ ${state.grabEq} · ${rideLabel(scene, state.grabKey, state.series)}` : '',
     grabValue: grabValueText(scene),
-    eqGainText: [formatGain(scene.eq1.gain), formatGain(scene.eq2.gain)],
-    eqLevelText: [formatDb(scene.eq1.level), formatDb(scene.eq2.level)],
+    eqGainText: [formatGain(state.liveEq1.gain), formatGain(state.liveEq2.gain)],
+    eqLevelText: [formatDb(state.liveEq1.level), formatDb(state.liveEq2.level)],
+    eq1Included: scene.eq1Included !== false,
+    eq2Included: scene.eq2Included !== false,
     expPos: state.expPos,
     expScreenLabel: expLabel(scene.expScreen ?? DEFAULT_EXP_SCREEN),
     expMidiLabel: expLabel(scene.expMidi ?? DEFAULT_EXP_MIDI),
@@ -1099,7 +1117,7 @@ function toModel(): ViewModel {
 
 function grabValueText(scene: Scene): string {
   if (!state.grab) return ''
-  const eq = state.grabEq === 1 ? scene.eq1 : scene.eq2
+  const eq = state.grabEq === 1 ? state.liveEq1 : state.liveEq2
   const selected = bandsFor(scene, state.grabKey, state.series)
   if (selected.length === 0) return '0.0 dB'
   const average = selected.reduce((sum, index) => sum + (eq.bands[index] ?? 0), 0) / selected.length
@@ -1121,69 +1139,39 @@ function shortScene(name: string): string {
   return trimmed || name.trim()
 }
 
-function stompModels(bank: number, slot: number): ViewModel['stomps'] {
-  const letters = ['A', 'B', 'C'] as const
-  if (state.grab) {
-    const list = rideTargets(current())
-    let index = list.findIndex((target) => target.key === state.grabKey)
-    if (index < 0) index = state.series[0] ?? 3
-    const prev = list[(index - 1 + list.length) % list.length]
-    const next = list[(index + 1) % list.length]
-    return [
-      {
-        caption: `A: ${prev?.label ?? 'Prev'}`,
-        lit: false,
-        held: state.boostHeld[0],
-        aria: `Previous ride target, ${prev?.label ?? 'previous'}. Hold for boost.`,
-      },
-      {
-        caption: `B: ${next?.label ?? 'Next'}`,
-        lit: false,
-        held: state.boostHeld[1],
-        aria: `Next ride target, ${next?.label ?? 'next'}. Hold for boost.`,
-      },
-      {
-        caption: 'C: Exit',
-        lit: false,
-        held: state.boostHeld[2],
-        aria: 'Exit band ride. Hold for boost. Double-tap also exits.',
-      },
-    ]
-  }
-  if (state.mode === 'scene') {
-    return [0, 1, 2].map((index) => {
-      const scene = state.scenes[bank * 3 + index]
-      const letter = letters[index]
-      const title = shortScene(scene.name)
-      return {
-        caption: `${letter}: ${title}`,
-        lit: slot === index,
-        held: state.boostHeld[index],
-        aria: `Switch ${letter}, select ${scene.name}. Hold for boost.`,
-      }
-    })
-  }
-  const scene = current()
+function stompModels(): ViewModel['stomps'] {
   const next = state.scenes[(state.active + 1) % 6]
   const nextTitle = shortScene(next.name)
+  const eq1On = state.liveEq1.enabled
+  const eq2On = state.liveEq2.enabled
   return [
     {
-      caption: `A: EQ 1 ${scene.eq1.enabled ? 'Off' : 'On'}`,
-      lit: scene.eq1.enabled,
-      held: state.boostHeld[0],
-      aria: `Switch A, turn EQ 1 ${scene.eq1.enabled ? 'off' : 'on'}. Hold for boost.`,
+      caption: `EQ 1 ${eq1On ? 'ON' : 'OFF'}`,
+      lit: eq1On,
+      held: down(0),
+      mark: current().eq1Included !== false ? 'SET' : '',
+      aria: `EQ 1 ${eq1On ? 'on' : 'off'}. Tap to turn it ${eq1On ? 'off' : 'on'}. Hold with preset to save or clear EQ 1.`,
     },
     {
-      caption: `B: EQ 2 ${scene.eq2.enabled ? 'Off' : 'On'}`,
-      lit: scene.eq2.enabled,
-      held: state.boostHeld[1],
-      aria: `Switch B, turn EQ 2 ${scene.eq2.enabled ? 'off' : 'on'}. Hold for boost.`,
+      caption: `EQ 2 ${eq2On ? 'ON' : 'OFF'}`,
+      lit: eq2On,
+      held: down(1),
+      mark: current().eq2Included !== false ? 'SET' : '',
+      aria: `EQ 2 ${eq2On ? 'on' : 'off'}. Tap to turn it ${eq2On ? 'off' : 'on'}. Hold with preset to save or clear EQ 2.`,
     },
     {
-      caption: `C: ${nextTitle}`,
+      caption: 'Swap',
+      lit: state.liveOrder === '2>1',
+      held: down(2),
+      mark: '',
+      aria: `Swap order. Currently ${state.liveOrder === '1>2' ? '1 to 2' : '2 to 1'}.`,
+    },
+    {
+      caption: `P${((state.active + 1) % 6) + 1} ${nextTitle}`,
       lit: false,
-      held: state.boostHeld[2],
-      aria: `Switch C, go to ${next.name}. Hold for boost.`,
+      held: down(3),
+      mark: '',
+      aria: `Next preset, ${next.name}. Hold with EQ 1 or EQ 2 to save or clear that block.`,
     },
   ]
 }

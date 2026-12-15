@@ -11,6 +11,7 @@ export interface StompModel {
   caption: string
   lit: boolean
   held: boolean
+  mark: string
   aria: string
 }
 
@@ -65,6 +66,8 @@ export interface ViewModel {
   midiLearning: boolean
   rideStops: { key: string; label: string; on: boolean }[]
   customSets: { name: string }[]
+  eq1Included: boolean
+  eq2Included: boolean
 }
 
 export interface Actions {
@@ -78,11 +81,9 @@ export interface Actions {
   swapOrder: () => void
   toggleView: () => void
   toggleAmp: () => void
-  setMode: (mode: FootMode) => void
-  bank: () => void
-  foot: (index: 0 | 1 | 2) => void
-  boostDown: (index: 0 | 1 | 2) => void
-  boostUp: (index: 0 | 1 | 2) => void
+  switchDown: (index: 0 | 1 | 2 | 3) => void
+  switchUp: (index: 0 | 1 | 2 | 3) => void
+  boostSet: (on: boolean) => void
   setUi: (ui: UiMode) => void
   editHint: () => void
   nudgeOutput: (dir: -1 | 1) => void
@@ -173,9 +174,9 @@ export function mount(root: HTMLElement, actions: Actions): View {
   const swap = must<HTMLButtonElement>('swap')
   const viewBtn = must<HTMLButtonElement>('view')
   const ampBtn = must<HTMLButtonElement>('amp')
-  const modeScene = must<HTMLButtonElement>('mode-scene')
-  const modeStomp = must<HTMLButtonElement>('mode-stomp')
-  const bankBtn = must<HTMLButtonElement>('bank')
+  const boostHold = must<HTMLButtonElement>('boost-hold')
+  const setFlag1 = must<HTMLElement>('set-flag-1')
+  const setFlag2 = must<HTMLElement>('set-flag-2')
   const masterValue = must<HTMLElement>('master-value')
   const boostLvlValue = must<HTMLElement>('boost-lvl-value')
   const boostGainValue = must<HTMLElement>('boost-gain-value')
@@ -209,9 +210,7 @@ export function mount(root: HTMLElement, actions: Actions): View {
   bindTap(ampBtn, () => actions.toggleAmp())
   bindTap(roGain, () => actions.selectParam(0))
   bindTap(roLevel, () => actions.selectParam(8))
-  bindTap(modeScene, () => actions.setMode('scene'))
-  bindTap(modeStomp, () => actions.setMode('stomp'))
-  bindTap(bankBtn, () => actions.bank())
+  bindMomentary(boostHold, () => actions.boostSet(true), () => actions.boostSet(false))
   bindHold(must('master-minus'), () => actions.nudgeOutput(-1))
   bindHold(must('master-plus'), () => actions.nudgeOutput(1))
   bindTap(must('master-zero'), () => actions.resetOutput())
@@ -268,11 +267,10 @@ export function mount(root: HTMLElement, actions: Actions): View {
   editHold.style.setProperty('--hold', `${EDIT_HOLD_MS}ms`)
   bindModeButton(editHold)
 
-  const keyCharge = [0, 0, 0]
-  const stomps = [0, 1, 2].map((index) => {
+  const keyCharge = [0, 0, 0, 0]
+  const stomps = [0, 1, 2, 3].map((index) => {
     const button = must<HTMLButtonElement>(`stomp-${index}`)
-    button.style.setProperty('--hold', `${STOMP_HOLD_MS}ms`)
-    bindStomp(button, index as 0 | 1 | 2)
+    bindStomp(button, index as 0 | 1 | 2 | 3)
     return {
       button,
       caption: must<HTMLElement>(`stomp-caption-${index}`),
@@ -397,9 +395,12 @@ export function mount(root: HTMLElement, actions: Actions): View {
     viewBtn.textContent = next.view === 'focus' ? 'FOCUS' : 'BOTH'
     viewBtn.setAttribute('aria-pressed', String(next.view === 'stack'))
     ampBtn.setAttribute('aria-pressed', String(next.amp))
-    modeScene.setAttribute('aria-pressed', String(next.mode === 'scene'))
-    modeStomp.setAttribute('aria-pressed', String(next.mode === 'stomp'))
-    bankBtn.textContent = next.bankLabel
+    setFlag1.hidden = !next.eq1Included
+    setFlag2.hidden = !next.eq2Included
+    card1.classList.toggle('stored', next.eq1Included)
+    card2.classList.toggle('stored', next.eq2Included)
+    boostHold.classList.toggle('boosting', next.boosting)
+    boostHold.setAttribute('aria-pressed', String(next.boosting))
     masterValue.textContent = next.outputBaseText
     boostLvlValue.textContent = next.boostLevelText
     boostGainValue.textContent = next.boostGainText
@@ -435,6 +436,7 @@ export function mount(root: HTMLElement, actions: Actions): View {
       ui.caption.title = stomp.caption
       ui.col.classList.toggle('lit', stomp.lit)
       ui.col.classList.toggle('held', stomp.held)
+      ui.col.classList.toggle('stored', stomp.mark === 'SET')
     })
     if (editing) {
       requestAnimationFrame(() => {
@@ -443,17 +445,26 @@ export function mount(root: HTMLElement, actions: Actions): View {
     }
   }
 
-  function bindStomp(button: HTMLButtonElement, index: 0 | 1 | 2): void {
-    bindPressHold(button, {
-      holdMs: STOMP_HOLD_MS,
-      onHold: () => actions.boostDown(index),
-      onHoldEnd: () => actions.boostUp(index),
-      onTap: () => {
-        button.classList.add('down')
-        window.setTimeout(() => button.classList.remove('down'), 110)
-        actions.foot(index)
-      },
+  function bindStomp(button: HTMLButtonElement, index: 0 | 1 | 2 | 3): void {
+    let pointerId: number | null = null
+    const end = (event: PointerEvent) => {
+      if (pointerId !== event.pointerId) return
+      pointerId = null
+      button.classList.remove('down')
+      if (button.hasPointerCapture(event.pointerId)) button.releasePointerCapture(event.pointerId)
+      actions.switchUp(index)
+    }
+    button.addEventListener('contextmenu', (event) => event.preventDefault())
+    button.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || pointerId !== null) return
+      event.preventDefault()
+      pointerId = event.pointerId
+      button.setPointerCapture(event.pointerId)
+      button.classList.add('down')
+      actions.switchDown(index)
     })
+    button.addEventListener('pointerup', end)
+    button.addEventListener('pointercancel', end)
   }
 
   function bindModeButton(button: HTMLButtonElement): void {
@@ -548,6 +559,28 @@ function paintCard(root: HTMLElement, stateEl: HTMLElement, which: FocusEq, mode
   root.classList.toggle('riding', model.grab && model.grabEq === which)
   stateEl.textContent = eq.enabled ? 'ON' : 'BYP'
   root.setAttribute('aria-label', `EQ ${which} ${eq.enabled ? 'on' : 'bypassed'}`)
+}
+
+function bindMomentary(el: HTMLElement, onDown: () => void, onUp: () => void): void {
+  let active = false
+  const end = () => {
+    if (!active) return
+    active = false
+    el.classList.remove('down')
+    onUp()
+  }
+  el.addEventListener('contextmenu', (event) => event.preventDefault())
+  el.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || active) return
+    event.preventDefault()
+    active = true
+    el.setPointerCapture(event.pointerId)
+    el.classList.add('down')
+    onDown()
+  })
+  el.addEventListener('pointerup', end)
+  el.addEventListener('pointercancel', end)
+  el.addEventListener('lostpointercapture', end)
 }
 
 function bindPedal(el: HTMLElement, onValue: (value: number) => void): void {
@@ -791,6 +824,7 @@ const SHELL = `
                 <div class="curve-head">
                   <span class="lamp" aria-hidden="true"></span>
                   <span class="led-name">EQ 1</span>
+                  <span class="set-flag" id="set-flag-1">SET</span>
                   <span class="led-state" id="led-1-state">ON</span>
                 </div>
                 <canvas class="play-curve" id="curve-1" aria-label="EQ 1 curve. Tap a band to ride it."></canvas>
@@ -800,6 +834,7 @@ const SHELL = `
                 <div class="curve-head">
                   <span class="lamp" aria-hidden="true"></span>
                   <span class="led-name">EQ 2</span>
+                  <span class="set-flag" id="set-flag-2">SET</span>
                   <span class="led-state" id="led-2-state">BYP</span>
                 </div>
                 <canvas class="play-curve" id="curve-2" aria-label="EQ 2 curve. Tap a band to ride it."></canvas>
@@ -944,11 +979,6 @@ const SHELL = `
             <button type="button" class="hw" id="view">FOCUS</button>
             <button type="button" class="hw" id="amp" aria-label="Amp preamp and cabinet">AMP</button>
           </div>
-          <div class="row mode-row">
-            <button type="button" class="hw" id="mode-scene">SCENE JUMP</button>
-            <button type="button" class="hw" id="mode-stomp">STOMP + SCENE</button>
-          </div>
-          <button type="button" class="hw bank" id="bank">BANK 1</button>
           <div class="tune">
             <div class="tune-row">
               <span class="tune-name">Output</span>
@@ -960,7 +990,7 @@ const SHELL = `
           </div>
           <div class="boost-box">
             <div class="boost-title">Hold boost</div>
-            <p class="boost-note">Added while a footswitch is held. Release returns to the scene.</p>
+            <p class="boost-note">Hold the Boost button, or hold B. It is no longer on a footswitch.</p>
             <div class="tune-row">
               <span class="tune-name">Level</span>
               <button type="button" class="hw" id="boost-lvl-minus" aria-label="Decrease boost level">−</button>
@@ -990,15 +1020,16 @@ const SHELL = `
       </div>
 
       <div class="stomp-deck">
+        <button type="button" class="hw boost-hold" id="boost-hold" aria-label="Hold for a momentary boost">Boost</button>
         <div class="stomps">
-          ${[0, 1, 2]
+          ${[0, 1, 2, 3]
             .map(
               (index) => `
-            <div class="stomp-col" data-led="${'abc'[index]}">
+            <div class="stomp-col" data-led="${'abcd'[index]}">
               <div class="stomp-caption" id="stomp-caption-${index}"></div>
-              <button type="button" class="stomp" id="stomp-${index}" data-led="${'abc'[index]}" aria-keyshortcuts="${index + 1}">
+              <button type="button" class="stomp" id="stomp-${index}" data-led="${'abcd'[index]}" aria-keyshortcuts="${index + 1}">
                 <span class="halo"></span>
-                <span class="cap">${'ABC'[index]}</span>
+                <span class="cap">${index + 1}</span>
               </button>
             </div>`,
             )
