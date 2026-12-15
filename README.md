@@ -6,7 +6,7 @@ The pedal opens in **Play**. **Edit** is where the curves live. Hold **Edit** (o
 
 ## Play
 
-The screen shows the preset number and name, the order (`1 → 2` or `2 → 1`), and a live curve for each EQ. A bypassed EQ is dim and marked BYP. SET on a curve means that block is stored in the current preset. Under each curve are **Gain** and **Vol**. Master output sits on the pedal row. There are no rotary knobs.
+The screen shows the preset number and name, the order (`1 → 2` or `2 → 1`), and a live curve for each EQ. A bypassed EQ is dim and marked BYP. SET on a curve means that block is stored in the current preset. A fresh pedal has six empty slots: the screen says `PRESET n` and `Empty`, and stepping onto one changes nothing, so you can land on the slot you want and store into it. Under each curve are **Gain** and **Vol**. There is no loop row on the pedal. Suggested setups live in the Preset guide under the pedal, and nothing there loads until you ask. There are no rotary knobs.
 
 - **Four footswitches, left to right.** 1 toggles EQ 1. 2 toggles EQ 2. 3 swaps the series order. 4 cycles to the next of the six presets. The screen flashes and shows `PRESET n · NAME`.
 - **Hold 1 and 4** (two fingers, or keys 1 and 4) saves EQ 1 into this preset, or clears it if it was already stored. Cleared means the next time you land on this preset, EQ 1 is left as it is. **Hold 2 and 4** does the same for EQ 2. A tap of one switch still only does that switch. Feedback is `EQ 1 SAVED` or `EQ 1 CLEARED`.
@@ -27,7 +27,7 @@ Everything from the workshop is here, still tap-only − / + / = (hold − or + 
 
 ## Scenes and loops
 
-Six factory scenes (Clean Sparkle Boost, Mid-Hump OD, Stacked Lead, Fat Neck Push, Scooped Crunch, Flat Unity). Edits stay on the scene. **Save** writes the rig to `localStorage` under `eq-stack.v1`. Older saves still load; output level and boost settings are filled in with defaults until the next save.
+A new install has no presets stored. **Save** writes the rig to `localStorage` under `eq-stack.v1`. Anything already saved is kept as-is. The Preset guide lists six suggested setups (Clean Sparkle Boost, Mid-Hump OD, Stacked Lead, Fat Neck Push, Scooped Crunch, Flat Unity) with their bands, gain, and volume. **Load into this slot** copies one into the preset you are on. **Clear** in Edit empties every slot. The test loops (Clean, Blues, Chug, Lead) and record sit in that guide, not on the pedal. Space still starts and stops playback.
 
 Loops are synthesized in the page (clean chords, blues riff, rock chug, lead lick). **Rec** captures a short mic take and loops it through the pedal. The mic is never connected to the output, so it cannot feed back.
 

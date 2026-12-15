@@ -49,10 +49,69 @@ button, input { font: inherit; color: inherit; }
   padding-bottom: calc(16px + env(safe-area-inset-bottom));
 }
 
-.rig {
+.column {
   width: min(520px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.rig {
+  width: 100%;
   container-type: inline-size;
 }
+
+.bench { color: #9aa3ad; }
+
+.guide-open {
+  appearance: none;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: #8b949e;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  padding: 8px;
+  cursor: pointer;
+}
+
+.guide-lead, .guide-how, .guide-card p {
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: #c5ced8;
+}
+
+.guide-kicker, .guide-order {
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--phosphor-dim);
+}
+
+.guide-card {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  background: #12151a;
+  border: 1px solid #2a313a;
+}
+
+.guide-card h2 {
+  margin: 0 0 6px;
+  font-size: 16px;
+  letter-spacing: 0.04em;
+  color: var(--ink);
+}
+
+.guide-card strong { color: var(--phosphor); font-weight: 750; }
+
+.listen { margin-top: 16px; }
+
+.listen .source { margin-top: 6px; }
 
 .pedal {
   display: flex;

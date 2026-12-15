@@ -1,5 +1,6 @@
+import { guideEntries } from './scenes'
 import type { EqState, FocusEq, FootMode, LoopId, Order, UiMode, ViewMode } from './types'
-import { LOOP_INFO } from './types'
+import { BANDS, formatDb, LOOP_INFO } from './types'
 import { bandAt, drawPlayCurve, drawViz, playBandAt } from './viz'
 
 /** Release before this and the footswitch taps. Hold past it and boost engages. */
@@ -106,6 +107,7 @@ export interface Actions {
   play: () => void
   selectLoop: (id: LoopId | 'take') => void
   rec: () => void
+  loadGuide: (index: number) => void
 }
 
 export interface View {
@@ -263,6 +265,16 @@ export function mount(root: HTMLElement, actions: Actions): View {
     bindTap(must(`loop-${info.id}`), () => actions.selectLoop(info.id))
   }
   bindTap(takeBtn, () => actions.selectLoop('take'))
+  bindTap(must('guide-open'), () => {
+    const panel = must<HTMLElement>('guide')
+    const open = panel.hidden
+    panel.hidden = !open
+    must<HTMLButtonElement>('guide-open').setAttribute('aria-expanded', String(open))
+    if (open) panel.scrollIntoView({ block: 'start' })
+  })
+  document.querySelectorAll<HTMLButtonElement>('[data-guide]').forEach((button) => {
+    bindTap(button, () => actions.loadGuide(Number(button.dataset.guide)))
+  })
 
   editHold.style.setProperty('--hold', `${EDIT_HOLD_MS}ms`)
   bindModeButton(editHold)
@@ -406,7 +418,7 @@ export function mount(root: HTMLElement, actions: Actions): View {
     boostGainValue.textContent = next.boostGainText
     saveBtn.classList.toggle('dirty', next.dirty)
     overwriteBtn.textContent = next.confirm === 'overwrite' ? 'SURE?' : 'OVERWRITE'
-    factoryBtn.textContent = next.confirm === 'factory' ? 'SURE?' : 'FACTORY'
+    factoryBtn.textContent = next.confirm === 'factory' ? 'SURE?' : 'CLEAR'
     overwriteBtn.classList.toggle('armed', next.confirm === 'overwrite')
     factoryBtn.classList.toggle('armed', next.confirm === 'factory')
     playBtn.textContent = next.playing ? 'STOP' : 'PLAY'
@@ -782,6 +794,7 @@ const LOOP_BUTTONS = LOOP_INFO.map(
 
 const SHELL = `
 <div class="stage">
+  <div class="column">
   <div class="rig">
     <section class="pedal is-play" id="pedal" data-ui="play" aria-label="EQ Stack pedal">
       <header class="nameplate">
@@ -797,16 +810,6 @@ const SHELL = `
         <span class="power" id="power" title="Audio engine"></span>
         <span class="screw" aria-hidden="true"></span>
       </header>
-
-      <div class="source">
-        <button type="button" class="hw play" id="play" aria-keyshortcuts="Space">PLAY</button>
-        <div class="loops">
-          ${LOOP_BUTTONS}
-          <button type="button" class="hw loop" id="loop-take" hidden>TAKE</button>
-        </div>
-        <button type="button" class="hw rec" id="rec" aria-label="Record a loop. The mic is never monitored.">REC</button>
-      </div>
-      <div class="input-label" id="input-label"></div>
 
       <div id="play-panel" class="play-panel">
         <div class="oled play-screen" id="play-oled">
@@ -1040,5 +1043,51 @@ const SHELL = `
       <p class="keys" id="keys"></p>
     </section>
   </div>
+  <aside class="bench" aria-label="Preset guide">
+    <button type="button" class="guide-open" id="guide-open" aria-expanded="false">Preset guide</button>
+    <div id="guide" hidden>
+      <p class="guide-lead">Suggested setups. Nothing here is on the pedal until you load it into the slot you are on. Then hold 1+4 or 2+4 if you only want one EQ stored.</p>
+      ${guideMarkup()}
+      <div class="listen">
+        <p class="guide-kicker">Listen</p>
+        <div class="source">
+          <button type="button" class="hw play" id="play" aria-keyshortcuts="Space">PLAY</button>
+          <div class="loops">
+            ${LOOP_BUTTONS}
+            <button type="button" class="hw loop" id="loop-take" hidden>TAKE</button>
+          </div>
+          <button type="button" class="hw rec" id="rec" aria-label="Record a loop. The mic is never monitored.">REC</button>
+        </div>
+        <div class="input-label" id="input-label"></div>
+      </div>
+    </div>
+  </aside>
+  </div>
 </div>
 `
+
+function guideMarkup(): string {
+  return guideEntries()
+    .map((entry, index) => {
+      const { scene } = entry
+      const row = (label: string, eq: EqState) => {
+        const bands = BANDS.map((band, bandIndex) => `${band.short} ${signedBand(eq.bands[bandIndex] ?? 0)}`).join(' · ')
+        return `<p><strong>${label}</strong> ${eq.enabled ? 'on' : 'bypassed'} · gain ${eq.gain.toFixed(1)} · vol ${formatDb(eq.level)}<br>${bands}</p>`
+      }
+      return `<article class="guide-card">
+        <h2>${escapeText(scene.name)}</h2>
+        <p>${escapeText(entry.note)}</p>
+        <p class="guide-order">Order ${scene.order === '1>2' ? '1 → 2' : '2 → 1'}</p>
+        ${row('EQ 1', scene.eq1)}
+        ${row('EQ 2', scene.eq2)}
+        <p class="guide-how">${escapeText(entry.how)}</p>
+        <button type="button" class="hw" data-guide="${index}">Load into this slot</button>
+      </article>`
+    })
+    .join('')
+}
+
+function signedBand(value: number): string {
+  if (!value) return '0'
+  return `${value > 0 ? '+' : ''}${value}`
+}
