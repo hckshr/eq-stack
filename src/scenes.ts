@@ -33,9 +33,8 @@ function eq(enabled: boolean, gain: number, level: number, bands: number[]): EqS
 }
 
 /**
- * Six factory programs aimed at using graphic EQs as boosts and overdrives.
- * Bank 1 is scenes 0–2 (footswitches A B C). Bank 2 is scenes 3–5.
- * Fat Neck Push is stored with the blocks swapped so order is part of the preset.
+ * Suggested setups for the preset guide. They are not loaded until someone
+ * asks. Fat Neck Push is stored with the blocks swapped so order is part of it.
  */
 const FACTORY: Scene[] = [
   {
@@ -78,6 +77,69 @@ const FACTORY: Scene[] = [
 
 export function createFactoryScenes(): Scene[] {
   return FACTORY.map((scene) => cloneScene(scene))
+}
+
+const GUIDE_NOTES: { note: string; how: string }[] = [
+  {
+    note: 'A bright clean boost. The top end opens the guitar up without turning it into distortion. EQ 2 is bypassed until you want a second, softer push.',
+    how: 'Load it into the slot you are on, then trim Vol on the pedal until it sits in front of the band. Hold 1+4 if you only want EQ 1 stored.',
+  },
+  {
+    note: 'A mid-hump overdrive. The 800 Hz peak helps a solo cut, and the lows are pulled back so it does not get muddy.',
+    how: 'Start with EQ 1 Gain and add EQ 2 if you want the hump to stack. Save each block with 1+4 and 2+4.',
+  },
+  {
+    note: 'Both EQs in series for a lead voice. EQ 1 is the drive, EQ 2 adds presence on top.',
+    how: 'Load it, then ride the 1.6k–3.2k area if the lead is too dull or too sharp for the room.',
+  },
+  {
+    note: 'A neck-pickup push with the blocks swapped, so the warmer EQ hits the drive second. Order is 2 → 1.',
+    how: 'Use it on a neck pickup. Swap on the pedal if you want to hear the other order before you keep it.',
+  },
+  {
+    note: 'Scooped crunch. Lows and highs are up, the middle is dug out, both blocks on.',
+    how: 'If it disappears in a mix, ease the 800 Hz cut on EQ 1 toward zero and save that block again.',
+  },
+  {
+    note: 'Both blocks on, every band at zero, no drive. A known-flat starting point.',
+    how: 'Load this when you want to build a sound from scratch and then store only the EQ you changed.',
+  },
+]
+
+export interface GuideEntry {
+  scene: Scene
+  note: string
+  how: string
+}
+
+export function guideEntries(): GuideEntry[] {
+  return createFactoryScenes().map((scene, index) => ({
+    scene,
+    note: GUIDE_NOTES[index]?.note ?? '',
+    how: GUIDE_NOTES[index]?.how ?? '',
+  }))
+}
+
+/** Six blank slots. Recalling one changes nothing. */
+export function createEmptyScenes(): Scene[] {
+  return Array.from({ length: 6 }, () =>
+    cloneScene({
+      name: 'Empty',
+      order: '1>2',
+      eq1: eq(true, 0, 0, emptyBands()),
+      eq2: eq(true, 0, 0, emptyBands()),
+      eq1Included: false,
+      eq2Included: false,
+    }),
+  )
+}
+
+export function slotEmpty(scene: Scene): boolean {
+  return scene.eq1Included === false && scene.eq2Included === false
+}
+
+export function flatEq(): EqState {
+  return eq(true, 0, 0, emptyBands())
 }
 
 export function scenesFingerprint(scenes: Scene[]): string {
@@ -168,10 +230,9 @@ export function loadRig(): SavedRig | null {
     const data = JSON.parse(raw) as Partial<SavedRig> & { v?: number }
     if (!Array.isArray(data.scenes) || data.scenes.length !== 6) return null
     if (!data.scenes.every(isScene)) return null
-    const factory = createFactoryScenes()
     const scenes = data.scenes.map((scene, index) => ({
       ...normalizeScene(scene),
-      name: cleanName(scene.name, factory[index].name),
+      name: cleanName(scene.name, `Preset ${index + 1}`),
     }))
     const active = data.active
     const focus = data.focus

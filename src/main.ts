@@ -1,7 +1,7 @@
 import './style.css'
 import { PedalEngine } from './engine'
 import { renderLoop } from './loops'
-import { createFactoryScenes, loadRig, saveRig, scenesFingerprint } from './scenes'
+import { createEmptyScenes, flatEq, guideEntries, loadRig, saveRig, scenesFingerprint, slotEmpty } from './scenes'
 import { bandsFor, rideLabel, rideTargets, sameBands } from './ride'
 import {
   BOOST_GAIN_MAX,
@@ -42,9 +42,10 @@ import { mount, type ViewModel } from './view'
 const STEP = 0.5
 const engine = new PedalEngine()
 const loaded = loadRig()
-const scenes = loaded?.scenes ?? createFactoryScenes()
+const scenes = loaded?.scenes ?? createEmptyScenes()
 const boot = scenes[loaded?.active ?? 0] ?? scenes[0]
 const bootLive = loaded?.live
+const fresh = flatEq()
 
 const state = {
   scenes,
@@ -74,9 +75,9 @@ const state = {
   midiInputs: 0,
   midiGate: 'idle' as 'idle' | 'unsupported' | 'blocked' | 'ready',
   boosting: false,
-  liveEq1: cloneEq(bootLive?.eq1 ?? boot.eq1),
-  liveEq2: cloneEq(bootLive?.eq2 ?? boot.eq2),
-  liveOrder: bootLive?.order ?? boot.order,
+  liveEq1: cloneEq(bootLive?.eq1 ?? (loaded ? boot.eq1 : fresh)),
+  liveEq2: cloneEq(bootLive?.eq2 ?? (loaded ? boot.eq2 : fresh)),
+  liveOrder: bootLive?.order ?? (loaded ? boot.order : '1>2'),
   savedKey: scenesFingerprint(scenes),
   savedOutput: loaded?.output ?? DEFAULT_OUTPUT,
   savedBoostLevel: loaded?.boostLevel ?? DEFAULT_BOOST_LEVEL,
@@ -173,14 +174,20 @@ const view = mount(document.getElementById('app')!, {
   factory: () => {
     if (state.confirm !== 'factory') {
       armConfirm('factory')
-      setStatus('RESET?', 2400)
+      setStatus('CLEAR ALL?', 2400)
       return
     }
     clearConfirm()
-    state.scenes = createFactoryScenes()
+    state.scenes = createEmptyScenes()
+    state.active = 0
+    state.liveEq1 = flatEq()
+    state.liveEq2 = flatEq()
+    state.liveOrder = '1>2'
+    state.grab = false
     pushAudio()
-    setStatus(persist() ? 'FACTORY' : 'SAVE FAILED', 1400)
+    setStatus(persist() ? 'EMPTIED' : 'SAVE FAILED', 1400)
   },
+  loadGuide: (index) => loadGuide(index),
   play: () => {
     void togglePlay()
   },
@@ -530,6 +537,7 @@ function toggleInclude(eq: FocusEq): void {
       setStatus('EQ 1 CLEARED', 1400)
       return
     }
+    nameFreshSlot(scene)
     scene.eq1 = cloneEq(state.liveEq1)
     scene.eq1Included = true
     setStatus('EQ 1 SAVED', 1400)
@@ -540,9 +548,33 @@ function toggleInclude(eq: FocusEq): void {
     setStatus('EQ 2 CLEARED', 1400)
     return
   }
+  nameFreshSlot(scene)
   scene.eq2 = cloneEq(state.liveEq2)
   scene.eq2Included = true
   setStatus('EQ 2 SAVED', 1400)
+}
+
+function nameFreshSlot(scene: Scene): void {
+  if (!slotEmpty(scene)) return
+  if (!scene.name || scene.name.toLowerCase() === 'empty') scene.name = `Preset ${state.active + 1}`
+}
+
+function loadGuide(index: number): void {
+  const recipe = guideEntries()[index]
+  if (!recipe) return
+  const scene = current()
+  scene.name = recipe.scene.name
+  scene.order = recipe.scene.order
+  scene.eq1 = cloneEq(recipe.scene.eq1)
+  scene.eq2 = cloneEq(recipe.scene.eq2)
+  scene.eq1Included = true
+  scene.eq2Included = true
+  state.liveEq1 = cloneEq(recipe.scene.eq1)
+  state.liveEq2 = cloneEq(recipe.scene.eq2)
+  state.liveOrder = recipe.scene.order
+  state.expAnchor = null
+  pushAudio()
+  setStatus(persist() ? 'LOADED' : 'SAVE FAILED', 1400)
 }
 
 function enterGrab(eq: FocusEq, key: string): void {
@@ -829,7 +861,7 @@ function recall(index: number, announce: boolean): void {
   const changed = state.active !== next
   if (scene.eq1Included !== false) state.liveEq1 = cloneEq(scene.eq1)
   if (scene.eq2Included !== false) state.liveEq2 = cloneEq(scene.eq2)
-  state.liveOrder = scene.order
+  if (!slotEmpty(scene)) state.liveOrder = scene.order
   state.active = next
   state.midiCaught = false
   state.midiLast = null
@@ -1045,7 +1077,7 @@ function toModel(): ViewModel {
     state.loop === 'take' ? 'Take' : (LOOP_INFO.find((item) => item.id === state.loop)?.title ?? 'Clean Chords')
   return {
     ui: state.ui,
-    sceneName: scene.name,
+    sceneName: slotEmpty(scene) ? 'Empty' : scene.name,
     sceneIndex: state.active,
     scenePos: `PRESET ${state.active + 1}`,
     banner: banner(),
@@ -1167,7 +1199,7 @@ function stompModels(): ViewModel['stomps'] {
       aria: `Swap order. Currently ${state.liveOrder === '1>2' ? '1 to 2' : '2 to 1'}.`,
     },
     {
-      caption: `P${((state.active + 1) % 6) + 1} ${nextTitle}`,
+      caption: `P${((state.active + 1) % 6) + 1} ${slotEmpty(next) ? 'Empty' : nextTitle}`,
       lit: false,
       held: down(3),
       mark: '',
