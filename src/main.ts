@@ -3,6 +3,7 @@ import { PedalEngine } from './engine'
 import { renderLoop } from './loops'
 import { createEmptyScenes, flatEq, guideEntries, loadRig, saveRig, scenesFingerprint, slotEmpty } from './scenes'
 import { bandsFor, rideLabel, rideTargets, sameBands } from './ride'
+import { BAND_EDIT_MS, TARGET_IDLE_MS, cycleTarget, stepBand, targetMark, type KnobTarget } from './targets'
 import {
   BOOST_GAIN_MAX,
   BOOST_GAIN_MIN,
@@ -22,6 +23,7 @@ import {
   formatGain,
   paramValue,
   roundTo,
+  BANDS,
   LOOP_INFO,
   type FocusEq,
   type FootMode,
@@ -60,6 +62,11 @@ const state = {
   liveEq1: cloneEq(bootLive?.eq1 ?? (loaded ? boot.eq1 : fresh)),
   liveEq2: cloneEq(bootLive?.eq2 ?? (loaded ? boot.eq2 : fresh)),
   liveOrder: bootLive?.order ?? (loaded ? boot.order : '1>2'),
+  drive: boot?.drive ?? 0,
+  gainTarget: 'all' as KnobTarget,
+  volTarget: 'all' as KnobTarget,
+  lcdLine: '',
+  bandEdit: null as null | { eq: FocusEq; band: number },
   savedKey: scenesFingerprint(scenes),
   savedOutput: loaded?.output ?? DEFAULT_OUTPUT,
   savedBoostLevel: loaded?.boostLevel ?? DEFAULT_BOOST_LEVEL,
@@ -125,6 +132,12 @@ const view = mount(document.getElementById('app')!, {
   nudgeOutput: (dir) => nudgeOutput(dir),
   resetOutput: () => resetOutput(),
   nudgeEq: (eq, dir) => nudgeEq(eq, dir),
+  turnGain: (dir) => turnGain(dir),
+  turnVol: (dir) => turnVol(dir),
+  tapGain: () => tapKnob('gain'),
+  tapVol: () => tapKnob('vol'),
+  resetGain: () => resetKnob('gain'),
+  resetVol: () => resetKnob('vol'),
   toggleRideBand: (eq, band) => toggleRideBand(eq, band),
   rideStop: (key) => rideStop(key),
   nudgeRide: (dir) => nudgeRide(dir),
@@ -202,6 +215,33 @@ window.addEventListener('keydown', (event) => {
     }
     if (state.ui === 'edit') setUi('play')
     return
+  }
+  if (state.ui === 'play' && state.bandEdit) {
+    if (code === 'ArrowLeft') {
+      event.preventDefault()
+      turnVol(-1)
+      return
+    }
+    if (code === 'ArrowRight') {
+      event.preventDefault()
+      turnVol(1)
+      return
+    }
+    if (code === 'ArrowUp' || code === 'Equal' || code === 'NumpadAdd') {
+      event.preventDefault()
+      turnGain(1)
+      return
+    }
+    if (code === 'ArrowDown' || code === 'Minus' || code === 'NumpadSubtract') {
+      event.preventDefault()
+      turnGain(-1)
+      return
+    }
+    if (code === 'Digit0' || code === 'Numpad0') {
+      event.preventDefault()
+      resetKnob('gain')
+      return
+    }
   }
   if (state.ui === 'play' && state.grab) {
     if (code === 'ArrowLeft') {
@@ -422,6 +462,11 @@ function releaseAllBoosts(): void {
   switchAte.fill(false)
   comboEq1 = false
   comboEq2 = false
+  window.clearTimeout(bandTimer[0])
+  window.clearTimeout(bandTimer[1])
+  bandHold[0] = false
+  bandHold[1] = false
+  state.bandEdit = null
   view.clearKeyHolds()
   if (!state.boosting) {
     render()
@@ -432,16 +477,24 @@ function releaseAllBoosts(): void {
   render()
 }
 
+const bandTimer = [0, 0]
+const bandHold = [false, false]
+let gainIdle = 0
+let volIdle = 0
+let lcdTimer = 0
+
 function switchDown(index: Sw): void {
   switchDepth[index] += 1
   if (switchDepth[index] !== 1) return
   considerCombo()
+  armBand(index)
 }
 
 function switchUp(index: Sw): void {
   if (switchDepth[index] === 0) return
   switchDepth[index] -= 1
   if (switchDepth[index] > 0) return
+  if (index === 0 || index === 1) cancelBand(index)
   const ate = switchAte[index]
   switchAte[index] = false
   if (!down(0) || !down(3)) comboEq1 = false
@@ -453,15 +506,55 @@ function down(index: Sw): boolean {
   return switchDepth[index] > 0
 }
 
+function armBand(index: Sw): void {
+  if (index !== 0 && index !== 1) return
+  if (switchAte[index]) return
+  window.clearTimeout(bandTimer[index])
+  bandTimer[index] = window.setTimeout(() => {
+    if (!down(index) || switchAte[index]) return
+    bandHold[index] = true
+    switchAte[index] = true
+    enterBandEdit(index === 0 ? 1 : 2)
+  }, BAND_EDIT_MS)
+}
+
+function cancelBand(index: 0 | 1): void {
+  window.clearTimeout(bandTimer[index])
+  const was = bandHold[index]
+  bandHold[index] = false
+  if (!was) return
+  const other = index === 0 ? 1 : 0
+  if (!bandHold[other]) exitBandEdit()
+}
+
+function enterBandEdit(eq: FocusEq): void {
+  window.clearTimeout(gainIdle)
+  window.clearTimeout(volIdle)
+  state.bandEdit = { eq, band: 0 }
+  state.focus = eq
+  render()
+}
+
+function exitBandEdit(): void {
+  if (!state.bandEdit) return
+  state.bandEdit = null
+  state.lcdLine = ''
+  bumpIdle('gain')
+  bumpIdle('vol')
+  render()
+}
+
 function considerCombo(): void {
   if (!down(3)) return
   if (down(0) && !comboEq1) {
+    cancelBand(0)
     comboEq1 = true
     switchAte[0] = true
     switchAte[3] = true
     toggleInclude(1)
   }
   if (down(1) && !comboEq2) {
+    cancelBand(1)
     comboEq2 = true
     switchAte[1] = true
     switchAte[3] = true
@@ -626,6 +719,147 @@ function nudgeEq(eqNum: FocusEq, dir: -1 | 1): void {
   render()
 }
 
+function turnGain(dir: -1 | 1): void {
+  if (state.bandEdit) {
+    const eq = state.bandEdit.eq === 1 ? state.liveEq1 : state.liveEq2
+    const index = state.bandEdit.band
+    eq.bands[index] = clamp(roundTo((eq.bands[index] ?? 0) + dir * STEP, STEP), -15, 15)
+    mirror(state.bandEdit.eq)
+    pushAudio()
+    render()
+    return
+  }
+  if (state.gainTarget === 'all') {
+    state.drive = clamp(roundTo(state.drive + dir * STEP, STEP), 0, 10)
+    current().drive = state.drive
+  } else {
+    const eq = state.gainTarget === 'eq1' ? state.liveEq1 : state.liveEq2
+    eq.gain = clamp(roundTo(eq.gain + dir * STEP, STEP), 0, 10)
+    mirror(state.gainTarget === 'eq1' ? 1 : 2)
+  }
+  pushAudio()
+  showLine(gainLine())
+  bumpIdle('gain')
+}
+
+function turnVol(dir: -1 | 1): void {
+  if (state.bandEdit) {
+    state.bandEdit.band = stepBand(state.bandEdit.band, dir)
+    render()
+    return
+  }
+  if (state.volTarget === 'all') {
+    state.output = clamp(roundTo(state.output + dir * STEP, STEP), OUTPUT_MIN, OUTPUT_MAX)
+  } else {
+    const eq = state.volTarget === 'eq1' ? state.liveEq1 : state.liveEq2
+    eq.level = clamp(roundTo(eq.level + dir * STEP, STEP), -15, 15)
+    mirror(state.volTarget === 'eq1' ? 1 : 2)
+  }
+  pushAudio()
+  showLine(volLine())
+  bumpIdle('vol')
+}
+
+function tapKnob(which: 'gain' | 'vol'): void {
+  if (state.bandEdit) return
+  if (which === 'gain') state.gainTarget = cycleTarget(state.gainTarget)
+  else state.volTarget = cycleTarget(state.volTarget)
+  showLine(which === 'gain' ? gainLine() : volLine())
+  bumpIdle(which)
+}
+
+function resetKnob(which: 'gain' | 'vol'): void {
+  if (state.bandEdit) {
+    if (which === 'gain') {
+      const eq = state.bandEdit.eq === 1 ? state.liveEq1 : state.liveEq2
+      eq.bands[state.bandEdit.band] = 0
+      mirror(state.bandEdit.eq)
+      pushAudio()
+    } else state.bandEdit.band = 0
+    render()
+    return
+  }
+  if (which === 'gain') {
+    if (state.gainTarget === 'all') {
+      state.drive = 0
+      current().drive = 0
+    } else {
+      const eq = state.gainTarget === 'eq1' ? state.liveEq1 : state.liveEq2
+      eq.gain = 0
+      mirror(state.gainTarget === 'eq1' ? 1 : 2)
+    }
+  } else if (state.volTarget === 'all') state.output = 0
+  else {
+    const eq = state.volTarget === 'eq1' ? state.liveEq1 : state.liveEq2
+    eq.level = 0
+    mirror(state.volTarget === 'eq1' ? 1 : 2)
+  }
+  pushAudio()
+  showLine(which === 'gain' ? gainLine() : volLine())
+  bumpIdle(which)
+}
+
+function bandReadout(): string {
+  if (!state.bandEdit) return ''
+  const eq = state.bandEdit.eq === 1 ? state.liveEq1 : state.liveEq2
+  const band = BANDS[state.bandEdit.band]
+  return `EQ ${state.bandEdit.eq}  ${band?.label ?? ''}  ${formatDb(eq.bands[state.bandEdit.band] ?? 0)}`
+}
+
+function knobFace(which: 'gain' | 'vol'): ViewModel['gainKnob'] {
+  if (state.bandEdit) {
+    const eq = state.bandEdit.eq === 1 ? state.liveEq1 : state.liveEq2
+    if (which === 'gain') {
+      return { value: formatDb(eq.bands[state.bandEdit.band] ?? 0), min: -15, max: 15, mark: state.bandEdit.eq === 1 ? '1' : '2' }
+    }
+    return { value: String(state.bandEdit.band), min: 0, max: 6, mark: state.bandEdit.eq === 1 ? '1' : '2' }
+  }
+  if (which === 'gain') {
+    const value = state.gainTarget === 'all' ? state.drive : state.gainTarget === 'eq1' ? state.liveEq1.gain : state.liveEq2.gain
+    return { value: formatGain(value), min: 0, max: 10, mark: targetMark(state.gainTarget) }
+  }
+  const value = state.volTarget === 'all' ? state.output : state.volTarget === 'eq1' ? state.liveEq1.level : state.liveEq2.level
+  return { value: formatDb(value), min: -15, max: 15, mark: targetMark(state.volTarget) }
+}
+
+function gainLine(): string {
+  if (state.gainTarget === 'eq1') return `GAIN EQ 1 ${formatGain(state.liveEq1.gain)}`
+  if (state.gainTarget === 'eq2') return `GAIN EQ 2 ${formatGain(state.liveEq2.gain)}`
+  return `GAIN OVERALL ${formatGain(state.drive)}`
+}
+
+function volLine(): string {
+  if (state.volTarget === 'eq1') return `VOL EQ 1 ${formatDb(state.liveEq1.level)}`
+  if (state.volTarget === 'eq2') return `VOL EQ 2 ${formatDb(state.liveEq2.level)}`
+  return `VOL OVERALL ${formatDb(state.output)}`
+}
+
+function showLine(line: string): void {
+  state.lcdLine = line
+  window.clearTimeout(lcdTimer)
+  lcdTimer = window.setTimeout(() => {
+    if (state.bandEdit) return
+    state.lcdLine = ''
+    render()
+  }, 1100)
+  render()
+}
+
+function bumpIdle(which: 'gain' | 'vol'): void {
+  const timer = which === 'gain' ? gainIdle : volIdle
+  window.clearTimeout(timer)
+  const next = window.setTimeout(() => {
+    if (state.bandEdit) return
+    if (which === 'gain') {
+      if (state.gainTarget === 'all') return
+      state.gainTarget = 'all'
+    } else if (state.volTarget !== 'all') state.volTarget = 'all'
+    showLine(which === 'gain' ? gainLine() : volLine())
+  }, TARGET_IDLE_MS)
+  if (which === 'gain') gainIdle = next
+  else volIdle = next
+}
+
 function keepSet(): void {
   if (!state.grab) return
   const bands = bandsFor(current(), state.grabKey, state.series)
@@ -658,6 +892,7 @@ function recall(index: number, announce: boolean): void {
   if (scene.eq1Included !== false) state.liveEq1 = cloneEq(scene.eq1)
   if (scene.eq2Included !== false) state.liveEq2 = cloneEq(scene.eq2)
   if (!slotEmpty(scene)) state.liveOrder = scene.order
+  state.drive = scene.drive ?? 0
   state.active = next
   pushAudio()
   if (announce) setStatus(`PRESET ${next + 1}`, 1400)
@@ -686,6 +921,7 @@ function pushAudio(): void {
     eq1: state.liveEq1,
     eq2: state.liveEq2,
     outputDb: state.output,
+    drive: state.drive,
     boostActive: state.boosting,
     boostLevel: state.boostLevel,
     boostGain: state.boostGain,
@@ -912,6 +1148,15 @@ function toModel(): ViewModel {
     grabLabel: state.grab ? `EQ ${state.grabEq} · ${rideLabel(scene, state.grabKey, state.series)}` : '',
     grabValue: grabValueText(scene),
     eqGainText: [formatGain(state.liveEq1.gain), formatGain(state.liveEq2.gain)],
+    gainKnob: knobFace('gain'),
+    volKnob: knobFace('vol'),
+    readout: state.bandEdit ? bandReadout() : state.lcdLine,
+    readoutHold: state.bandEdit !== null,
+    picked: [
+      state.bandEdit?.eq === 1 || state.gainTarget === 'eq1' || state.volTarget === 'eq1',
+      state.bandEdit?.eq === 2 || state.gainTarget === 'eq2' || state.volTarget === 'eq2',
+    ] as [boolean, boolean],
+    bandEdit: state.bandEdit ? { eq: state.bandEdit.eq, band: state.bandEdit.band } : null,
     eq1Included: scene.eq1Included !== false,
     eq2Included: scene.eq2Included !== false,
     rideStops: state.grab

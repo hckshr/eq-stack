@@ -137,18 +137,19 @@ function normalizeScene(scene: Scene): Scene {
     eq1: {
       enabled: scene.eq1.enabled,
       gain: scene.eq1.gain,
-      level: 0,
+      level: readLevel(scene.eq1.level),
       bands: [...scene.eq1.bands],
     },
     eq2: {
       enabled: scene.eq2.enabled,
       gain: scene.eq2.gain,
-      level: 0,
+      level: readLevel(scene.eq2.level),
       bands: [...scene.eq2.bands],
     },
     bandSets: readSets(scene.bandSets),
     eq1Included: scene.eq1Included !== false,
     eq2Included: scene.eq2Included !== false,
+    drive: readScaled(scene.drive, 0, 10, 0),
   }
 }
 
@@ -240,6 +241,11 @@ export function loadRig(): SavedRig | null {
 }
 
 /** Optional rig fields from older saves. Invalid values fall back instead of rejecting the rig. */
+function readLevel(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0
+  return clamp(roundTo(value, 0.5), -15, 15)
+}
+
 function readScaled(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
   return clamp(roundTo(value, 0.5), min, max)

@@ -1,4 +1,5 @@
 import { ampSample, boostPush, dbToGain, driveGain, driveMakeup, makeCurve, safetySample, shapeSample } from './dsp'
+import { effectiveDrive } from './targets'
 import { BAND_Q, BANDS, type EqState, type Order } from './types'
 
 export interface EngineSnapshot {
@@ -8,6 +9,8 @@ export interface EngineSnapshot {
   eq2: EqState
   /** Master output trim in dB, before the momentary boost add. */
   outputDb: number
+  /** Added to both EQ drive knobs, then clamped to 0–10. */
+  drive: number
   boostActive: boolean
   boostLevel: number
   boostGain: number
@@ -327,10 +330,10 @@ export class PedalEngine {
     this.primed = true
     const time = this.ctx.currentTime
     const push = boostPush(snapshot.boostActive ? snapshot.boostGain : 0)
-    applyEq(this.fwd1, snapshot.eq1, push, time, instant)
-    applyEq(this.rev1, snapshot.eq1, push, time, instant)
-    applyEq(this.fwd2, snapshot.eq2, push, time, instant)
-    applyEq(this.rev2, snapshot.eq2, push, time, instant)
+    applyEq(this.fwd1, snapshot.eq1, snapshot.drive, push, time, instant)
+    applyEq(this.rev1, snapshot.eq1, snapshot.drive, push, time, instant)
+    applyEq(this.fwd2, snapshot.eq2, snapshot.drive, push, time, instant)
+    applyEq(this.rev2, snapshot.eq2, snapshot.drive, push, time, instant)
 
     const mix = instant ? 0 : MIX_GLIDE
     setParam(this.sendFwd.gain, snapshot.order === '1>2' ? 1 : 0, time, mix)
@@ -407,16 +410,16 @@ function buildEq(ctx: AudioContext, curve: Float32Array<ArrayBuffer>): EqBlock {
   return { input, dry, drive, push, shaper, makeup, bands, level, wet, output, enabled: false }
 }
 
-function applyEq(eq: EqBlock, state: EqState, push: number, time: number, instant: boolean): void {
+function applyEq(eq: EqBlock, state: EqState, masterDrive: number, push: number, time: number, instant: boolean): void {
   const glide = instant ? 0 : GLIDE
-  const drive = driveGain(state.gain)
+  const drive = driveGain(effectiveDrive(state.gain, masterDrive))
   setParam(eq.drive.gain, drive, time, glide)
   setParam(eq.makeup.gain, driveMakeup(drive), time, glide)
   setParam(eq.push.gain, push, time, instant ? 0 : BOOST_GLIDE)
   state.bands.forEach((db, index) => {
     setParam(eq.bands[index].gain, db, time, glide)
   })
-  setParam(eq.level.gain, 1, time, glide) // per-EQ trim is fixed at 0 dB
+  setParam(eq.level.gain, dbToGain(state.level), time, glide)
   if (instant || eq.enabled !== state.enabled) {
     eq.enabled = state.enabled
     const mix = instant ? 0 : MIX_GLIDE

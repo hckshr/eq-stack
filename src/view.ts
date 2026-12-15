@@ -8,6 +8,13 @@ export const STOMP_HOLD_MS = 320
 const EDIT_HOLD_MS = 520
 const CHARGE_DELAY_MS = 100
 
+export interface KnobReadout {
+  value: string
+  min: number
+  max: number
+  mark: '1' | '2' | 'ALL'
+}
+
 export interface StompModel {
   caption: string
   lit: boolean
@@ -59,6 +66,12 @@ export interface ViewModel {
   grabLabel: string
   grabValue: string
   eqGainText: [string, string]
+  gainKnob: KnobReadout
+  volKnob: KnobReadout
+  readout: string
+  readoutHold: boolean
+  picked: [boolean, boolean]
+  bandEdit: { eq: FocusEq; band: number } | null
   rideStops: { key: string; label: string; on: boolean }[]
   customSets: { name: string }[]
   eq1Included: boolean
@@ -84,6 +97,12 @@ export interface Actions {
   nudgeOutput: (dir: -1 | 1) => void
   resetOutput: () => void
   nudgeEq: (eq: FocusEq, dir: -1 | 1) => void
+  turnGain: (dir: -1 | 1) => void
+  turnVol: (dir: -1 | 1) => void
+  tapGain: () => void
+  tapVol: () => void
+  resetGain: () => void
+  resetVol: () => void
   toggleRideBand: (eq: FocusEq, band: number) => void
   rideStop: (key: string) => void
   nudgeRide: (dir: -1 | 1) => void
@@ -137,8 +156,10 @@ export function mount(root: HTMLElement, actions: Actions): View {
   const grabTitle = must<HTMLElement>('grab-title')
   const grabValue = must<HTMLElement>('grab-value')
   const rideStops = must<HTMLElement>('ride-stops')
-  const g1Value = must<HTMLElement>('g1-value')
-  const g2Value = must<HTMLElement>('g2-value')
+  const gainMark = must<HTMLElement>('gain-mark')
+  const volMark = must<HTMLElement>('vol-mark')
+  const gainKnob = must<HTMLElement>('gain-knob')
+  const volKnob = must<HTMLElement>('out-knob')
   const setList = must<HTMLElement>('set-list')
   const editHold = must<HTMLButtonElement>('edit-hold')
   const sceneName = must<HTMLElement>('scene-name')
@@ -180,16 +201,6 @@ export function mount(root: HTMLElement, actions: Actions): View {
   const playOutDb = must<HTMLElement>('play-out-db')
   const takeBtn = must<HTMLButtonElement>('loop-take')
   const lcdValue = must<HTMLElement>('lcd-value')
-  let shown: { g1: string; g2: string; out: string } | null = null
-  let lcdTimer = 0
-  function flashLcd(line: string): void {
-    lcdValue.textContent = line
-    lcdValue.hidden = false
-    window.clearTimeout(lcdTimer)
-    lcdTimer = window.setTimeout(() => {
-      lcdValue.hidden = true
-    }, 1100)
-  }
 
   bindTap(must('prev'), () => actions.cycleParam(-1))
   bindTap(must('next'), () => actions.cycleParam(1))
@@ -221,9 +232,8 @@ export function mount(root: HTMLElement, actions: Actions): View {
   bindTap(must('back-play'), () => actions.setUi('play'))
   bindTap(badge0, () => actions.toggleEq(eqOf(badge0)))
   bindTap(badge1, () => actions.toggleEq(eqOf(badge1)))
-  bindKnob(must('g1-knob'), (dir) => actions.nudgeEq(1, dir))
-  bindKnob(must('g2-knob'), (dir) => actions.nudgeEq(2, dir))
-  bindKnob(must('out-knob'), (dir) => actions.nudgeOutput(dir))
+  bindPushKnob(must('gain-knob'), actions.turnGain, actions.tapGain, actions.resetGain)
+  bindPushKnob(must('out-knob'), actions.turnVol, actions.tapVol, actions.resetVol)
   bindHold(must('grab-minus'), () => actions.nudgeRide(-1))
   bindHold(must('grab-plus'), () => actions.nudgeRide(1))
   bindTap(must('grab-exit'), () => actions.exitGrab())
@@ -320,7 +330,10 @@ export function mount(root: HTMLElement, actions: Actions): View {
   }
 
   function paintCurves(next: ViewModel): void {
-    const selected = (eq: FocusEq) => (next.grab && next.grabEq === eq ? next.grabBands : [])
+    const selected = (eq: FocusEq) => {
+      if (next.bandEdit?.eq === eq) return [next.bandEdit.band]
+      return next.grab && next.grabEq === eq ? next.grabBands : []
+    }
     drawPlayCurve(curve1, next.eq1, next.sampleRate, '#3ee6a0', selected(1))
     drawPlayCurve(curve2, next.eq2, next.sampleRate, '#ffb020', selected(2))
   }
@@ -355,17 +368,10 @@ export function mount(root: HTMLElement, actions: Actions): View {
     outValue.classList.toggle('boost', next.boosting)
     heroBase.hidden = !next.boosting
     heroBase.textContent = `SET ${next.outputBaseText}`
-    g1Value.textContent = next.eqGainText[0]
-    g2Value.textContent = next.eqGainText[1]
-    if (shown) {
-      if (shown.g1 !== next.eqGainText[0]) flashLcd(`EQ 1  ${next.eqGainText[0]}`)
-      else if (shown.g2 !== next.eqGainText[1]) flashLcd(`EQ 2  ${next.eqGainText[1]}`)
-      else if (shown.out !== next.outputText) flashLcd(`VOL  ${next.outputText}`)
-    }
-    shown = { g1: next.eqGainText[0], g2: next.eqGainText[1], out: next.outputText }
-    paintKnob(must('g1-knob'), next.eqGainText[0])
-    paintKnob(must('g2-knob'), next.eqGainText[1])
-    paintKnob(must('out-knob'), next.outputText)
+    paintPush(gainKnob, gainMark, next.gainKnob)
+    paintPush(volKnob, volMark, next.volKnob)
+    lcdValue.hidden = !next.readout
+    lcdValue.textContent = next.readout
     grabBar.hidden = !next.grab
     grabTitle.textContent = next.grabLabel
     grabValue.textContent = next.grabValue
@@ -567,37 +573,83 @@ function paintCard(root: HTMLElement, stateEl: HTMLElement, which: FocusEq, mode
   const eq = which === 1 ? model.eq1 : model.eq2
   root.classList.toggle('on', eq.enabled)
   root.classList.toggle('riding', model.grab && model.grabEq === which)
+  root.classList.toggle('picked', model.picked[which - 1] === true)
   stateEl.textContent = eq.enabled ? 'ON' : 'BYP'
   root.setAttribute('aria-label', `EQ ${which} ${eq.enabled ? 'on' : 'bypassed'}`)
 }
 
 /** Upward drag and an upward wheel notch raise the value, one existing step at a time. */
-function bindKnob(el: HTMLElement, onStep: (dir: -1 | 1) => void): void {
-  const min = Number(el.getAttribute('aria-valuemin'))
-  const max = Number(el.getAttribute('aria-valuemax'))
-  const steps = Math.max(1, (max - min) / 0.5)
-  const pxPerStep = 150 / steps
+function bindPushKnob(
+  el: HTMLElement,
+  onStep: (dir: -1 | 1) => void,
+  onTap: () => void,
+  onReset: () => void,
+): void {
   let acc = 0
   let lastY = 0
+  let originX = 0
+  let originY = 0
+  let moved = false
+  let long = false
+  let holdTimer = 0
+  let tapTimer = 0
+  let taps = 0
+  const pxPerStep = () => {
+    const min = Number(el.getAttribute('aria-valuemin'))
+    const max = Number(el.getAttribute('aria-valuemax'))
+    const steps = Math.max(1, (max - min) / 0.5)
+    return 150 / steps
+  }
   el.addEventListener('pointerdown', (event) => {
     if (event.button !== 0) return
     event.preventDefault()
     el.setPointerCapture(event.pointerId)
     lastY = event.clientY
+    originX = event.clientX
+    originY = event.clientY
     acc = 0
+    moved = false
+    long = false
+    window.clearTimeout(holdTimer)
+    holdTimer = window.setTimeout(() => {
+      if (moved) return
+      long = true
+      onReset()
+    }, 520)
   })
   el.addEventListener('pointermove', (event) => {
     if (!el.hasPointerCapture(event.pointerId)) return
+    const dx = event.clientX - originX
+    const dy = event.clientY - originY
+    if (dx * dx + dy * dy > 36) moved = true
+    if (!moved) return
+    window.clearTimeout(holdTimer)
     acc += lastY - event.clientY
     lastY = event.clientY
-    while (acc >= pxPerStep) {
-      acc -= pxPerStep
+    const step = pxPerStep()
+    while (acc >= step) {
+      acc -= step
       onStep(1)
     }
-    while (acc <= -pxPerStep) {
-      acc += pxPerStep
+    while (acc <= -step) {
+      acc += step
       onStep(-1)
     }
+  })
+  el.addEventListener('pointerup', () => {
+    window.clearTimeout(holdTimer)
+    if (moved || long) return
+    taps += 1
+    window.clearTimeout(tapTimer)
+    tapTimer = window.setTimeout(() => {
+      if (taps >= 2) onReset()
+      else onTap()
+      taps = 0
+    }, 280)
+  })
+  el.addEventListener('pointercancel', () => {
+    window.clearTimeout(holdTimer)
+    moved = true
   })
   let wheel = 0
   el.addEventListener(
@@ -626,6 +678,13 @@ function bindKnob(el: HTMLElement, onStep: (dir: -1 | 1) => void): void {
     event.stopPropagation()
     onStep(up ? 1 : -1)
   })
+}
+
+function paintPush(el: HTMLElement, mark: HTMLElement, knob: KnobReadout): void {
+  el.setAttribute('aria-valuemin', String(knob.min))
+  el.setAttribute('aria-valuemax', String(knob.max))
+  mark.textContent = knob.mark
+  paintKnob(el, knob.value)
 }
 
 function paintKnob(el: HTMLElement, raw: string): void {
@@ -826,6 +885,7 @@ function knobFace(opts: {
   value: string
   deg: string
   tone: string
+  markId: string
 }): string {
   return `
     <div class="knob-col ${opts.tone}">
@@ -841,6 +901,7 @@ function knobFace(opts: {
         </span>
       </div>
       <span class="silk">${opts.name}</span>
+      <span class="knob-mark" id="${opts.markId}">ALL</span>
       <span class="sr" id="${opts.valueId}">${opts.value}</span>
     </div>`
 }
@@ -876,7 +937,7 @@ const SHELL = `
       <div id="play-panel" class="play-panel">
         <div class="signal">
         <div class="signal-side is-out">
-          ${knobFace({ id: 'out-knob', valueId: 'out-value', name: 'Volume', label: 'Master volume', min: -15, max: 15, value: '0.0 dB', deg: '0deg', tone: 'is-out' })}
+          ${knobFace({ id: 'out-knob', valueId: 'out-value', name: 'Volume', label: 'Master volume', min: -15, max: 15, value: '0.0 dB', deg: '0deg', tone: 'is-out', markId: 'vol-mark' })}
         </div>
         <div class="oled play-screen" id="play-oled">
           <div class="oled-glass play-glass">
@@ -935,8 +996,7 @@ const SHELL = `
           </div>
         </div>
         <div class="signal-side is-in">
-          ${knobFace({ id: 'g1-knob', valueId: 'g1-value', name: 'EQ 1<small>Gain</small>', label: 'EQ 1 gain', min: 0, max: 10, value: '0.0', deg: '-135deg', tone: 'is-eq1' })}
-          ${knobFace({ id: 'g2-knob', valueId: 'g2-value', name: 'EQ 2<small>Gain</small>', label: 'EQ 2 gain', min: 0, max: 10, value: '0.0', deg: '-135deg', tone: 'is-eq2' })}
+          ${knobFace({ id: 'gain-knob', valueId: 'gain-value', name: 'Gain', label: 'Master gain', min: 0, max: 10, value: '0.0', deg: '-135deg', tone: 'is-in', markId: 'gain-mark' })}
         </div>
         </div>
       </div>
