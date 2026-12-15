@@ -60,11 +60,6 @@ export interface ViewModel {
   grabValue: string
   eqGainText: [string, string]
   eqLevelText: [string, string]
-  expPos: number
-  expScreenLabel: string
-  expMidiLabel: string
-  midiStatus: string
-  midiLearning: boolean
   rideStops: { key: string; label: string; on: boolean }[]
   customSets: { name: string }[]
   eq1Included: boolean
@@ -90,9 +85,6 @@ export interface Actions {
   nudgeOutput: (dir: -1 | 1) => void
   resetOutput: () => void
   nudgeEq: (eq: FocusEq, kind: 'gain' | 'level', dir: -1 | 1) => void
-  setExp: (value: number) => void
-  cycleExp: (which: 'screen' | 'midi') => void
-  learnMidi: () => void
   toggleRideBand: (eq: FocusEq, band: number) => void
   rideStop: (key: string) => void
   nudgeRide: (dir: -1 | 1) => void
@@ -145,13 +137,6 @@ export function mount(root: HTMLElement, actions: Actions): View {
   const grabTitle = must<HTMLElement>('grab-title')
   const grabValue = must<HTMLElement>('grab-value')
   const rideStops = must<HTMLElement>('ride-stops')
-  const expPedal = must<HTMLElement>('exp-pedal')
-  const expFill = must<HTMLElement>('exp-fill')
-  const expReadout = must<HTMLElement>('exp-readout')
-  const expScreen = must<HTMLButtonElement>('exp-screen')
-  const expMidi = must<HTMLButtonElement>('exp-midi')
-  const midiLearn = must<HTMLButtonElement>('midi-learn')
-  const midiStatus = must<HTMLElement>('midi-status')
   const g1Value = must<HTMLElement>('g1-value')
   const g2Value = must<HTMLElement>('g2-value')
   const l1Value = must<HTMLElement>('l1-value')
@@ -244,10 +229,6 @@ export function mount(root: HTMLElement, actions: Actions): View {
   bindHold(must('grab-plus'), () => actions.nudgeRide(1))
   bindTap(must('grab-exit'), () => actions.exitGrab())
   bindTap(must('grab-keep'), () => actions.keepSet())
-  bindTap(expScreen, () => actions.cycleExp('screen'))
-  bindTap(expMidi, () => actions.cycleExp('midi'))
-  bindTap(midiLearn, () => actions.learnMidi())
-  bindPedal(expPedal, (value) => actions.setExp(value))
   bindCurve(curve1, 1)
   bindCurve(curve2, 2)
   rideStops.addEventListener('click', (event) => {
@@ -359,15 +340,6 @@ export function mount(root: HTMLElement, actions: Actions): View {
     grabBar.hidden = !next.grab
     grabTitle.textContent = next.grabLabel
     grabValue.textContent = next.grabValue
-    expReadout.textContent = `${Math.round(next.expPos * 100)}%`
-    expFill.style.width = `${next.expPos * 100}%`
-    expPedal.setAttribute('aria-valuenow', String(Math.round(next.expPos * 100)))
-    expPedal.setAttribute('aria-valuetext', `${next.expScreenLabel}, ${Math.round(next.expPos * 100)} percent`)
-    expScreen.textContent = `Screen · ${next.expScreenLabel}`
-    expMidi.textContent = `MIDI · ${next.expMidiLabel}`
-    midiLearn.textContent = next.midiLearning ? 'Listening' : 'Learn'
-    midiLearn.classList.toggle('armed', next.midiLearning)
-    midiStatus.textContent = next.midiStatus
     rideStops.innerHTML = next.rideStops
       .map(
         (stop) =>
@@ -593,38 +565,6 @@ function bindMomentary(el: HTMLElement, onDown: () => void, onUp: () => void): v
   el.addEventListener('pointerup', end)
   el.addEventListener('pointercancel', end)
   el.addEventListener('lostpointercapture', end)
-}
-
-function bindPedal(el: HTMLElement, onValue: (value: number) => void): void {
-  const apply = (event: PointerEvent) => {
-    const rect = el.getBoundingClientRect()
-    const span = Math.max(1, rect.width)
-    const value = Math.min(1, Math.max(0, (event.clientX - rect.left) / span))
-    onValue(value)
-  }
-  el.addEventListener('pointerdown', (event) => {
-    if (event.button !== 0) return
-    event.preventDefault()
-    el.setPointerCapture(event.pointerId)
-    apply(event)
-  })
-  el.addEventListener('pointermove', (event) => {
-    if (!el.hasPointerCapture(event.pointerId)) return
-    apply(event)
-  })
-  el.addEventListener('keydown', (event) => {
-    if (event.code === 'ArrowLeft' || event.code === 'ArrowDown') {
-      event.preventDefault()
-      event.stopPropagation()
-      const now = Number(el.getAttribute('aria-valuenow') ?? '50')
-      onValue(Math.max(0, (now - 2) / 100))
-    } else if (event.code === 'ArrowRight' || event.code === 'ArrowUp') {
-      event.preventDefault()
-      event.stopPropagation()
-      const now = Number(el.getAttribute('aria-valuenow') ?? '50')
-      onValue(Math.min(1, (now + 2) / 100))
-    }
-  })
 }
 
 function escapeText(value: string): string {
@@ -899,23 +839,13 @@ const SHELL = `
           </div>
         </div>
 
-        <div class="exp-box">
+        <div class="out-box">
           <div class="exp-line">
-            <span class="exp-kicker">Pedal</span>
-            <span id="exp-readout">50%</span>
+            <span class="exp-kicker">Out</span>
             <button type="button" class="hw tiny" id="out-minus" aria-label="Decrease master output">−</button>
             <span class="mini-value" id="out-value">0.0 dB</span>
             <button type="button" class="hw tiny" id="out-plus" aria-label="Increase master output">+</button>
           </div>
-          <div class="exp-pedal" id="exp-pedal" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-label="Expression pedal. Bracket keys move it.">
-            <div class="exp-fill" id="exp-fill"></div>
-          </div>
-          <div class="exp-assign">
-            <button type="button" class="hw tiny assign" id="exp-screen">Screen · EQ1 Vol</button>
-            <button type="button" class="hw tiny assign" id="exp-midi">MIDI · EQ1 Gain</button>
-            <button type="button" class="hw tiny" id="midi-learn">Learn</button>
-          </div>
-          <div class="midi-status" id="midi-status"></div>
           <div class="hero-base" id="hero-base" hidden>SET 0.0 dB</div>
         </div>
       </div>

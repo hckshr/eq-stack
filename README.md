@@ -10,9 +10,9 @@ The screen shows the preset number and name, the order (`1 → 2` or `2 → 1`),
 
 - **Four footswitches, left to right.** 1 toggles EQ 1. 2 toggles EQ 2. 3 swaps the series order. 4 cycles to the next of the six presets. The screen flashes and shows `PRESET n · NAME`.
 - **Hold 1 and 4** (two fingers, or keys 1 and 4) saves EQ 1 into this preset, or clears it if it was already stored. Cleared means the next time you land on this preset, EQ 1 is left as it is. **Hold 2 and 4** does the same for EQ 2. A tap of one switch still only does that switch. Feedback is `EQ 1 SAVED` or `EQ 1 CLEARED`.
-- **Boost** is the Boost button, or hold B.
+- **Boost** is the Boost button, or hold B. It stays on while you hold, and drops when you let go.
 - **Ride** a band by tapping its curve, or press D. Tap more frequencies to stack a series. − / + moves only those bands. Left and right step the stops (each band, then Lows, Mids, Highs, then a saved set). Esc or D exits. **Keep** stores a series on the preset.
-- **Expression.** The pedal strip and `[` `]` write to the Screen target. MIDI has its own target. **Learn** takes the next CC. MIDI catches after a preset change. Assignments stay on the preset. Older saves still load; both EQs start included.
+- **Out** is the master output, − and +. While Boost is held, the row shows the set level underneath the boosted reading.
 
 ## Edit
 
@@ -27,7 +27,7 @@ Everything from the workshop is here, still tap-only − / + / = (hold − or + 
 
 ## Scenes and loops
 
-A new install has no presets stored. **Save** writes the rig to `localStorage` under `eq-stack.v1`. Anything already saved is kept as-is. The Preset guide lists six suggested setups (Clean Sparkle Boost, Mid-Hump OD, Stacked Lead, Fat Neck Push, Scooped Crunch, Flat Unity) with their bands, gain, and volume. **Load into this slot** copies one into the preset you are on. **Clear** in Edit empties every slot. The test loops (Clean, Blues, Chug, Lead) and record sit in that guide, not on the pedal. Space still starts and stops playback.
+A new install has no presets stored. **Save** writes the rig to `localStorage` under `eq-stack.v1`. Anything already saved is kept as-is, including older files that still mention expression or MIDI. Those fields are ignored. The Preset guide lists five suggested setups (Clean Sparkle Boost, Mid-Hump OD, Stacked Lead, Fat Neck Push, Flat Unity) with their bands, gain, and volume. **Load into this slot** copies one into the preset you are on. **Clear** in Edit empties every slot. The test loops (Clean, Blues, Chug, Lead) and record sit in that guide, not on the pedal. Space still starts and stops playback.
 
 Loops are synthesized in the page (clean chords, blues riff, rock chug, lead lick). **Rec** captures a short mic take and loops it through the pedal. The mic is never connected to the output, so it cannot feed back.
 
@@ -43,7 +43,6 @@ Play:
 | B | Hold for boost |
 | ↑ ↓ | Master output. While riding, cut or boost the selection |
 | ← → | Previous / next loop. While riding, previous / next band or set |
-| [ ] | Expression pedal down / up |
 | 0 | Output to 0. While riding, zero the selection |
 | D | Enter or leave band ride |
 | Space | Play / stop |

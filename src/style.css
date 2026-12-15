@@ -643,65 +643,27 @@ button, input { font: inherit; color: inherit; }
   border-color: var(--phosphor);
 }
 
-.exp-box {
+.out-box {
   margin-top: 8px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
 .exp-line {
   display: grid;
-  grid-template-columns: auto auto 28px minmax(0, 1fr) 28px;
+  grid-template-columns: auto 28px minmax(0, 1fr) 28px;
   gap: 4px;
   align-items: center;
 }
 
-.exp-kicker, #exp-readout {
+.exp-kicker {
   font-family: var(--mono);
   font-size: 11px;
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--phosphor-dim);
-}
-
-#exp-readout { color: var(--phosphor); }
-
-.exp-pedal {
-  position: relative;
-  height: 28px;
-  border-radius: 8px;
-  background: #070a09;
-  border: 1px solid #1d2822;
-  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.65);
-  touch-action: none;
-  cursor: ew-resize;
-  overflow: hidden;
-}
-
-.exp-fill {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 50%;
-  background: linear-gradient(90deg, #123322, #3ee6a0);
-  pointer-events: none;
-}
-
-.exp-assign {
-  display: grid;
-  grid-template-columns: 1fr 1fr auto;
-  gap: 4px;
-}
-
-.hw.assign { letter-spacing: 0.04em; font-size: 10px; }
-
-.midi-status {
-  font-family: var(--mono);
-  font-size: 10px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: #6e7782;
 }
 
 .set-row {
