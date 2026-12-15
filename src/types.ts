@@ -61,10 +61,7 @@ export interface EqState {
   enabled: boolean
   /** Drive into the soft clipper, 0 (clean) to 10 (heavy). */
   gain: number
-  /**
-   * Kept so older saves still parse. Always unity (0 dB).
-   * The only output trim is the master Out knob.
-   */
+  /** Post-EQ digital level in dB, −15 to +15. Missing older saves mean 0. */
   level: number
   /** Seven band gains in dB, low to high, −15 to +15. */
   bands: number[]
@@ -84,6 +81,11 @@ export interface Scene {
   eq1Included?: boolean
   /** When false, recalling this preset leaves EQ 2 as it is. */
   eq2Included?: boolean
+  /**
+   * Master drive trim, 0–10, added to both EQ gains.
+   * Missing older saves mean 0.
+   */
+  drive?: number
 }
 
 export interface LiveSound {
@@ -157,7 +159,7 @@ export function cloneEq(eq: EqState): EqState {
   return {
     enabled: eq.enabled,
     gain: eq.gain,
-    level: 0,
+    level: eq.level,
     bands: [...eq.bands],
   }
 }
@@ -171,5 +173,6 @@ export function cloneScene(scene: Scene): Scene {
     bandSets: (scene.bandSets ?? []).map((set) => ({ name: set.name, bands: [...set.bands] })),
     eq1Included: scene.eq1Included !== false,
     eq2Included: scene.eq2Included !== false,
+    drive: scene.drive ?? 0,
   }
 }
