@@ -129,6 +129,8 @@ export function mount(root: HTMLElement, actions: Actions): View {
   const led1State = must<HTMLElement>('led-1-state')
   const led2State = must<HTMLElement>('led-2-state')
   const orderMark = must<HTMLElement>('order-mark')
+  const curveRow = must<HTMLElement>('curve-row')
+  let placedOrder: '1>2' | '2>1' | null = null
   const outValue = must<HTMLElement>('out-value')
   const heroBase = must<HTMLElement>('hero-base')
   const grabBar = must<HTMLElement>('grab-bar')
@@ -285,6 +287,29 @@ export function mount(root: HTMLElement, actions: Actions): View {
   resize.observe(curve1)
   resize.observe(curve2)
 
+  function layoutCurves(order: '1>2' | '2>1'): void {
+    const first = order === '1>2' ? card1 : card2
+    const second = order === '1>2' ? card2 : card1
+    if (placedOrder === order) return
+    const cards = [card1, card2]
+    const before = new Map(cards.map((el) => [el, el.getBoundingClientRect()]))
+    const animate = placedOrder !== null
+    curveRow.insertBefore(first, curveRow.firstChild)
+    curveRow.appendChild(second)
+    placedOrder = order
+    if (!animate) return
+    for (const el of cards) {
+      const dx = (before.get(el)?.left ?? 0) - el.getBoundingClientRect().left
+      if (!dx) continue
+      el.style.transition = 'none'
+      el.style.transform = `translateX(${dx}px)`
+      requestAnimationFrame(() => {
+        el.style.transition = 'transform 260ms ease'
+        el.style.transform = ''
+      })
+    }
+  }
+
   function bindCurve(canvas: HTMLCanvasElement, eq: FocusEq): void {
     canvas.addEventListener('pointerdown', (event) => {
       if (event.button !== 0) return
@@ -319,11 +344,13 @@ export function mount(root: HTMLElement, actions: Actions): View {
     playScene.textContent = next.sceneName
     playBank.textContent = next.scenePos
     playMode.textContent = next.banner
+    playMode.hidden = next.banner === next.orderLabel
     playMode.classList.toggle('boost', next.boosting)
     playOled.classList.toggle('is-boost', next.boosting)
     paintCard(card1, led1State, 1, next)
     paintCard(card2, led2State, 2, next)
     orderMark.textContent = next.orderLabel
+    layoutCurves(next.order)
     outValue.textContent = next.outputText
     outValue.classList.toggle('boost', next.boosting)
     heroBase.hidden = !next.boosting
@@ -333,7 +360,7 @@ export function mount(root: HTMLElement, actions: Actions): View {
     if (shown) {
       if (shown.g1 !== next.eqGainText[0]) flashLcd(`EQ 1  ${next.eqGainText[0]}`)
       else if (shown.g2 !== next.eqGainText[1]) flashLcd(`EQ 2  ${next.eqGainText[1]}`)
-      else if (shown.out !== next.outputText) flashLcd(`OUT  ${next.outputText}`)
+      else if (shown.out !== next.outputText) flashLcd(`VOL  ${next.outputText}`)
     }
     shown = { g1: next.eqGainText[0], g2: next.eqGainText[1], out: next.outputText }
     paintKnob(must('g1-knob'), next.eqGainText[0])
@@ -416,6 +443,7 @@ export function mount(root: HTMLElement, actions: Actions): View {
       ui.button.setAttribute('aria-pressed', String(stomp.lit))
       ui.button.setAttribute('aria-label', stomp.aria)
       ui.caption.title = stomp.caption
+      if (index === 3) ui.caption.textContent = `Preset ${next.sceneIndex + 1}`
       ui.col.classList.toggle('lit', stomp.lit)
       ui.col.classList.toggle('held', stomp.held)
       ui.col.classList.toggle('stored', stomp.mark === 'SET')
@@ -831,8 +859,8 @@ const SHELL = `
       <span class="screw corner c2" aria-hidden="true"></span>
       <span class="screw corner c3" aria-hidden="true"></span>
       <span class="screw corner c4" aria-hidden="true"></span>
-      <span class="jack jack-in" aria-hidden="true"><i>In</i></span>
       <span class="jack jack-out" aria-hidden="true"><i>Out</i></span>
+      <span class="jack jack-in" aria-hidden="true"><i>In</i></span>
       <header class="nameplate">
         <div class="brand">
           <div class="logo">EQ STACK</div>
@@ -846,19 +874,24 @@ const SHELL = `
       </header>
 
       <div id="play-panel" class="play-panel">
+        <div class="signal">
+        <div class="signal-side is-out">
+          ${knobFace({ id: 'out-knob', valueId: 'out-value', name: 'Volume', label: 'Master volume', min: -15, max: 15, value: '0.0 dB', deg: '0deg', tone: 'is-out' })}
+        </div>
         <div class="oled play-screen" id="play-oled">
           <div class="oled-glass play-glass">
             <div class="play-meta">
-              <span id="play-bank">BANK 1 · A</span>
+              <span id="play-bank">PRESET 1</span>
+              <span id="order-mark">1 → 2</span>
               <span class="play-meta-right">
                 <span id="play-clip" class="clip" hidden>CLIP</span>
-                <span id="play-mode">SCENE JUMP</span>
+                <span id="play-mode">1 → 2</span>
               </span>
             </div>
-            <div class="play-scene" id="play-scene" aria-live="polite"></div>
+            <div class="play-scene" id="play-scene" aria-live="polite" hidden></div>
             <div class="lcd-value" id="lcd-value" hidden></div>
             <div class="hero-base" id="hero-base" hidden>SET 0.0 dB</div>
-            <div class="curve-row">
+            <div class="curve-row" id="curve-row">
               <div class="curve-card is-eq1" id="card-1">
                 <div class="curve-head">
                   <span class="lamp" aria-hidden="true"></span>
@@ -868,7 +901,6 @@ const SHELL = `
                 </div>
                 <canvas class="play-curve" id="curve-1" aria-label="EQ 1 curve. Tap a band to ride it."></canvas>
               </div>
-              <div class="order-mark" id="order-mark">1 → 2</div>
               <div class="curve-card is-eq2" id="card-2">
                 <div class="curve-head">
                   <span class="lamp" aria-hidden="true"></span>
@@ -881,7 +913,7 @@ const SHELL = `
             </div>
             <div class="meters play-meters" aria-hidden="true">
               <div class="meter">
-                <span>OUT</span>
+                <span>VOL</span>
                 <div class="track"><div class="cover" id="play-out-cover"></div></div>
                 <em id="play-out-db">—</em>
               </div>
@@ -902,45 +934,58 @@ const SHELL = `
             <div class="flash-wash" aria-hidden="true"></div>
           </div>
         </div>
-
-        <div class="face-row">
-          <div class="knob-board">
-            ${knobFace({ id: 'g1-knob', valueId: 'g1-value', name: 'EQ 1<small>Gain</small>', label: 'EQ 1 gain', min: 0, max: 10, value: '0.0', deg: '-135deg', tone: 'is-eq1' })}
-            ${knobFace({ id: 'out-knob', valueId: 'out-value', name: 'Out', label: 'Master output', min: -15, max: 15, value: '0.0 dB', deg: '0deg', tone: 'is-out' })}
-            ${knobFace({ id: 'g2-knob', valueId: 'g2-value', name: 'EQ 2<small>Gain</small>', label: 'EQ 2 gain', min: 0, max: 10, value: '0.0', deg: '-135deg', tone: 'is-eq2' })}
-          </div>
+        <div class="signal-side is-in">
+          ${knobFace({ id: 'g1-knob', valueId: 'g1-value', name: 'EQ 1<small>Gain</small>', label: 'EQ 1 gain', min: 0, max: 10, value: '0.0', deg: '-135deg', tone: 'is-eq1' })}
+          ${knobFace({ id: 'g2-knob', valueId: 'g2-value', name: 'EQ 2<small>Gain</small>', label: 'EQ 2 gain', min: 0, max: 10, value: '0.0', deg: '-135deg', tone: 'is-eq2' })}
         </div>
-
+        </div>
       </div>
 
-      <div class="switch-field">
-        <div class="stomps">
-          ${[2, 3, 0, 1]
-            .map((index) => {
-              const silk = ['EQ 1', 'EQ 2', 'Swap', 'Preset'][index]
-              return `
-            <div class="stomp-col" data-led="${'abcd'[index]}">
-              <span class="foot-led" aria-hidden="true"></span>
-              <button type="button" class="stomp" id="stomp-${index}" data-led="${'abcd'[index]}" aria-keyshortcuts="${index + 1}">
-                <span class="nut" aria-hidden="true"></span>
-                <span class="halo" aria-hidden="true"></span>
-                <span class="cap">${index + 1}</span>
-              </button>
-              <div class="silk stomp-caption" id="stomp-caption-${index}">${silk}</div>
-            </div>`
-            })
-            .join('')}
+      <div class="pyramid" aria-label="Footswitches">
+        <div class="stomp-col is-swap" data-led="c">
+          <span class="foot-led" aria-hidden="true"></span>
+          <button type="button" class="stomp" id="stomp-2" data-led="c" aria-keyshortcuts="3">
+            <span class="nut" aria-hidden="true"></span>
+            <span class="halo" aria-hidden="true"></span>
+            <span class="cap">3</span>
+          </button>
+          <div class="silk stomp-caption" id="stomp-caption-2">Swap</div>
         </div>
-        <div class="boost-bay">
-          <div class="stomp-col boost-col">
-            <span class="foot-led" aria-hidden="true"></span>
-            <button type="button" class="stomp boost-hold" id="boost-hold" aria-label="Hold for a momentary boost">
-              <span class="nut" aria-hidden="true"></span>
-              <span class="halo" aria-hidden="true"></span>
-              <span class="cap">B</span>
-            </button>
-            <div class="silk">Boost</div>
-          </div>
+        <div class="stomp-col is-preset" data-led="d">
+          <span class="foot-led" aria-hidden="true"></span>
+          <button type="button" class="stomp" id="stomp-3" data-led="d" aria-keyshortcuts="4">
+            <span class="nut" aria-hidden="true"></span>
+            <span class="halo" aria-hidden="true"></span>
+            <span class="cap">4</span>
+          </button>
+          <div class="silk stomp-caption" id="stomp-caption-3">Preset 1</div>
+        </div>
+        <div class="stomp-col is-eq1" data-led="a">
+          <span class="foot-led" aria-hidden="true"></span>
+          <button type="button" class="stomp" id="stomp-0" data-led="a" aria-keyshortcuts="1">
+            <span class="nut" aria-hidden="true"></span>
+            <span class="halo" aria-hidden="true"></span>
+            <span class="cap">1</span>
+          </button>
+          <div class="silk stomp-caption" id="stomp-caption-0">EQ 1</div>
+        </div>
+        <div class="stomp-col is-eq2" data-led="b">
+          <span class="foot-led" aria-hidden="true"></span>
+          <button type="button" class="stomp" id="stomp-1" data-led="b" aria-keyshortcuts="2">
+            <span class="nut" aria-hidden="true"></span>
+            <span class="halo" aria-hidden="true"></span>
+            <span class="cap">2</span>
+          </button>
+          <div class="silk stomp-caption" id="stomp-caption-1">EQ 2</div>
+        </div>
+        <div class="stomp-col is-boost" data-led="e">
+          <span class="foot-led" aria-hidden="true"></span>
+          <button type="button" class="stomp boost-hold" id="boost-hold" aria-label="Hold for a momentary boost">
+            <span class="nut" aria-hidden="true"></span>
+            <span class="halo" aria-hidden="true"></span>
+            <span class="cap">B</span>
+          </button>
+          <div class="silk">Boost</div>
         </div>
       </div>
     </section>
@@ -1008,7 +1053,7 @@ const SHELL = `
           </div>
           <div class="tune">
             <div class="tune-row">
-              <span class="tune-name">Output</span>
+              <span class="tune-name">Volume</span>
               <button type="button" class="hw" id="master-minus" aria-label="Decrease output level">−</button>
               <div class="window" id="master-value">0.0 dB</div>
               <button type="button" class="hw" id="master-plus" aria-label="Increase output level">+</button>
