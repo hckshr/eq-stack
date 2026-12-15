@@ -1,6 +1,6 @@
 import { guideEntries } from './scenes'
 import type { EqState, FocusEq, FootMode, LoopId, Order, UiMode, ViewMode } from './types'
-import { BANDS, formatDb, LOOP_INFO } from './types'
+import { BANDS, LOOP_INFO } from './types'
 import { bandAt, drawPlayCurve, drawViz, playBandAt } from './viz'
 
 /** Release before this and the footswitch taps. Hold past it and boost engages. */
@@ -59,7 +59,6 @@ export interface ViewModel {
   grabLabel: string
   grabValue: string
   eqGainText: [string, string]
-  eqLevelText: [string, string]
   rideStops: { key: string; label: string; on: boolean }[]
   customSets: { name: string }[]
   eq1Included: boolean
@@ -84,7 +83,7 @@ export interface Actions {
   editHint: () => void
   nudgeOutput: (dir: -1 | 1) => void
   resetOutput: () => void
-  nudgeEq: (eq: FocusEq, kind: 'gain' | 'level', dir: -1 | 1) => void
+  nudgeEq: (eq: FocusEq, dir: -1 | 1) => void
   toggleRideBand: (eq: FocusEq, band: number) => void
   rideStop: (key: string) => void
   nudgeRide: (dir: -1 | 1) => void
@@ -139,8 +138,6 @@ export function mount(root: HTMLElement, actions: Actions): View {
   const rideStops = must<HTMLElement>('ride-stops')
   const g1Value = must<HTMLElement>('g1-value')
   const g2Value = must<HTMLElement>('g2-value')
-  const l1Value = must<HTMLElement>('l1-value')
-  const l2Value = must<HTMLElement>('l2-value')
   const setList = must<HTMLElement>('set-list')
   const editHold = must<HTMLButtonElement>('edit-hold')
   const editLabel = must<HTMLElement>('edit-label')
@@ -153,7 +150,6 @@ export function mount(root: HTMLElement, actions: Actions): View {
   const viewTag = must<HTMLElement>('view-tag')
   const selLine = must<HTMLElement>('sel-line')
   const roGain = must<HTMLButtonElement>('ro-gain')
-  const roLevel = must<HTMLButtonElement>('ro-level')
   const paramName = must<HTMLElement>('param-name')
   const paramValue = must<HTMLElement>('param-value')
   const focus1 = must<HTMLButtonElement>('focus-1')
@@ -196,7 +192,6 @@ export function mount(root: HTMLElement, actions: Actions): View {
   bindTap(viewBtn, () => actions.toggleView())
   bindTap(ampBtn, () => actions.toggleAmp())
   bindTap(roGain, () => actions.selectParam(0))
-  bindTap(roLevel, () => actions.selectParam(8))
   bindMomentary(boostHold, () => actions.boostSet(true), () => actions.boostSet(false))
   bindHold(must('master-minus'), () => actions.nudgeOutput(-1))
   bindHold(must('master-plus'), () => actions.nudgeOutput(1))
@@ -217,18 +212,12 @@ export function mount(root: HTMLElement, actions: Actions): View {
   bindTap(badge1, () => actions.toggleEq(eqOf(badge1)))
   bindHold(must('out-minus'), () => actions.nudgeOutput(-1))
   bindHold(must('out-plus'), () => actions.nudgeOutput(1))
-  bindHold(must('g1-minus'), () => actions.nudgeEq(1, 'gain', -1))
-  bindHold(must('g1-plus'), () => actions.nudgeEq(1, 'gain', 1))
-  bindHold(must('l1-minus'), () => actions.nudgeEq(1, 'level', -1))
-  bindHold(must('l1-plus'), () => actions.nudgeEq(1, 'level', 1))
-  bindHold(must('g2-minus'), () => actions.nudgeEq(2, 'gain', -1))
-  bindHold(must('g2-plus'), () => actions.nudgeEq(2, 'gain', 1))
-  bindHold(must('l2-minus'), () => actions.nudgeEq(2, 'level', -1))
-  bindHold(must('l2-plus'), () => actions.nudgeEq(2, 'level', 1))
-  bindKnob(must('g1-knob'), (dir) => actions.nudgeEq(1, 'gain', dir))
-  bindKnob(must('l1-knob'), (dir) => actions.nudgeEq(1, 'level', dir))
-  bindKnob(must('g2-knob'), (dir) => actions.nudgeEq(2, 'gain', dir))
-  bindKnob(must('l2-knob'), (dir) => actions.nudgeEq(2, 'level', dir))
+  bindHold(must('g1-minus'), () => actions.nudgeEq(1, -1))
+  bindHold(must('g1-plus'), () => actions.nudgeEq(1, 1))
+  bindHold(must('g2-minus'), () => actions.nudgeEq(2, -1))
+  bindHold(must('g2-plus'), () => actions.nudgeEq(2, 1))
+  bindKnob(must('g1-knob'), (dir) => actions.nudgeEq(1, dir))
+  bindKnob(must('g2-knob'), (dir) => actions.nudgeEq(2, dir))
   bindKnob(must('out-knob'), (dir) => actions.nudgeOutput(dir))
   bindHold(must('grab-minus'), () => actions.nudgeRide(-1))
   bindHold(must('grab-plus'), () => actions.nudgeRide(1))
@@ -340,12 +329,8 @@ export function mount(root: HTMLElement, actions: Actions): View {
     heroBase.textContent = `SET ${next.outputBaseText}`
     g1Value.textContent = next.eqGainText[0]
     g2Value.textContent = next.eqGainText[1]
-    l1Value.textContent = next.eqLevelText[0]
-    l2Value.textContent = next.eqLevelText[1]
     paintKnob(must('g1-knob'), next.eqGainText[0])
     paintKnob(must('g2-knob'), next.eqGainText[1])
-    paintKnob(must('l1-knob'), next.eqLevelText[0])
-    paintKnob(must('l2-knob'), next.eqLevelText[1])
     paintKnob(must('out-knob'), next.outputText)
     grabBar.hidden = !next.grab
     grabTitle.textContent = next.grabLabel
@@ -376,11 +361,8 @@ export function mount(root: HTMLElement, actions: Actions): View {
     const eq = next.focus === 1 ? next.eq1 : next.eq2
     selLine.textContent = `EQ ${next.focus}  ·  ${next.paramLabel}  ·  ${next.paramValue}`
     roGain.textContent = `GAIN ${eq.gain.toFixed(1)}`
-    roLevel.textContent = `LVL ${signed(eq.level)}`
     roGain.classList.toggle('selected', next.paramIndex === 0)
-    roLevel.classList.toggle('selected', next.paramIndex === 8)
     roGain.setAttribute('aria-pressed', String(next.paramIndex === 0))
-    roLevel.setAttribute('aria-pressed', String(next.paramIndex === 8))
     paramName.textContent = next.paramLabel
     paramValue.textContent = next.paramValue
     focus1.setAttribute('aria-pressed', String(next.focus === 1))
@@ -676,11 +658,6 @@ function paintMeter(cover: HTMLElement, label: HTMLElement, db: number): void {
   label.textContent = quiet ? '—' : `${db.toFixed(1)} dB`
 }
 
-function signed(db: number): string {
-  if (db === 0) return '0.0'
-  return `${db > 0 ? '+' : ''}${db.toFixed(1)}`
-}
-
 function must<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id)
   if (!node) throw new Error(`Missing #${id}`)
@@ -907,22 +884,23 @@ const SHELL = `
           </div>
         </div>
 
-        <div class="knob-board">
-          <div class="knob-pair is-eq1">
-            <p class="knob-eq">EQ 1</p>
-            <div class="knob-row">
-              ${knobFace({ id: 'g1-knob', valueId: 'g1-value', minusId: 'g1-minus', plusId: 'g1-plus', name: 'Gain', label: 'EQ 1 gain', min: 0, max: 10, value: '0.0', deg: '-135deg', tone: 'is-eq1' })}
-              ${knobFace({ id: 'l1-knob', valueId: 'l1-value', minusId: 'l1-minus', plusId: 'l1-plus', name: 'Vol', label: 'EQ 1 volume', min: -15, max: 15, value: '0.0 dB', deg: '0deg', tone: 'is-eq1' })}
-            </div>
+        <div class="face-row">
+          <div class="knob-board">
+            ${knobFace({ id: 'g1-knob', valueId: 'g1-value', minusId: 'g1-minus', plusId: 'g1-plus', name: 'EQ 1<small>Gain</small>', label: 'EQ 1 gain', min: 0, max: 10, value: '0.0', deg: '-135deg', tone: 'is-eq1' })}
+            ${knobFace({ id: 'out-knob', valueId: 'out-value', minusId: 'out-minus', plusId: 'out-plus', name: 'Out', label: 'Master output', min: -15, max: 15, value: '0.0 dB', deg: '0deg', tone: 'is-out' })}
+            ${knobFace({ id: 'g2-knob', valueId: 'g2-value', minusId: 'g2-minus', plusId: 'g2-plus', name: 'EQ 2<small>Gain</small>', label: 'EQ 2 gain', min: 0, max: 10, value: '0.0', deg: '-135deg', tone: 'is-eq2' })}
           </div>
-          <div class="knob-pair is-eq2">
-            <p class="knob-eq">EQ 2</p>
-            <div class="knob-row">
-              ${knobFace({ id: 'g2-knob', valueId: 'g2-value', minusId: 'g2-minus', plusId: 'g2-plus', name: 'Gain', label: 'EQ 2 gain', min: 0, max: 10, value: '0.0', deg: '-135deg', tone: 'is-eq2' })}
-              ${knobFace({ id: 'l2-knob', valueId: 'l2-value', minusId: 'l2-minus', plusId: 'l2-plus', name: 'Vol', label: 'EQ 2 volume', min: -15, max: 15, value: '0.0 dB', deg: '0deg', tone: 'is-eq2' })}
-            </div>
+          <div class="boost-side">
+            <div class="boost-label">Boost</div>
+            <span class="foot-led" aria-hidden="true"></span>
+            <button type="button" class="stomp boost-hold" id="boost-hold" aria-label="Hold for a momentary boost">
+              <span class="nut" aria-hidden="true"></span>
+              <span class="halo" aria-hidden="true"></span>
+              <span class="cap">B</span>
+            </button>
           </div>
         </div>
+        <div class="hero-base" id="hero-base" hidden>SET 0.0 dB</div>
 
         <div class="grab-bar" id="grab-bar" hidden>
           <div class="grab-head">
@@ -938,15 +916,11 @@ const SHELL = `
           </div>
         </div>
 
-        <div class="out-box">
-          ${knobFace({ id: 'out-knob', valueId: 'out-value', minusId: 'out-minus', plusId: 'out-plus', name: 'Out', label: 'Master output', min: -15, max: 15, value: '0.0 dB', deg: '0deg', tone: 'is-out' })}
-          <div class="hero-base" id="hero-base" hidden>SET 0.0 dB</div>
-        </div>
       </div>
 
       <div id="edit-panel" class="edit-panel" hidden>
         <button type="button" class="hw back-play" id="back-play">Back to Play</button>
-        <p class="edit-note">Bands, gain, level, order, scenes, boost, and saved band sets. The loop keeps playing.</p>
+        <p class="edit-note">Bands, gain, order, scenes, boost, and saved band sets. The loop keeps playing.</p>
 
         <div class="oled" id="edit-oled">
           <div class="oled-glass">
@@ -965,7 +939,6 @@ const SHELL = `
             <canvas id="viz" aria-label="Seven band equalizer. Tap a band to select it."></canvas>
             <div class="readouts">
               <button type="button" class="ro" id="ro-gain">GAIN 0.0</button>
-              <button type="button" class="ro" id="ro-level">LVL 0.0</button>
             </div>
             <div class="sel-line" id="sel-line"></div>
             <div class="meters" aria-hidden="true">
@@ -1047,29 +1020,18 @@ const SHELL = `
       </div>
 
       <div class="stomp-deck">
-        <div class="boost-row">
-          <div class="stomp-col boost-col">
-            <div class="boost-label">Boost</div>
-            <span class="foot-led" aria-hidden="true"></span>
-            <button type="button" class="stomp boost-hold" id="boost-hold" aria-label="Hold for a momentary boost">
-              <span class="nut" aria-hidden="true"></span>
-              <span class="halo" aria-hidden="true"></span>
-              <span class="cap">B</span>
-            </button>
-          </div>
-        </div>
         <div class="stomps">
-          ${[0, 1, 2, 3]
+          ${[2, 3, 0, 1]
             .map(
               (index) => `
             <div class="stomp-col" data-led="${'abcd'[index]}">
-              <div class="stomp-caption" id="stomp-caption-${index}"></div>
               <span class="foot-led" aria-hidden="true"></span>
               <button type="button" class="stomp" id="stomp-${index}" data-led="${'abcd'[index]}" aria-keyshortcuts="${index + 1}">
                 <span class="nut" aria-hidden="true"></span>
                 <span class="halo" aria-hidden="true"></span>
                 <span class="cap">${index + 1}</span>
               </button>
+              <div class="stomp-caption" id="stomp-caption-${index}"></div>
             </div>`,
             )
             .join('')}
@@ -1108,7 +1070,7 @@ function guideMarkup(): string {
       const { scene } = entry
       const row = (label: string, eq: EqState) => {
         const bands = BANDS.map((band, bandIndex) => `${band.short} ${signedBand(eq.bands[bandIndex] ?? 0)}`).join(' · ')
-        return `<p><strong>${label}</strong> ${eq.enabled ? 'on' : 'bypassed'} · gain ${eq.gain.toFixed(1)} · vol ${formatDb(eq.level)}<br>${bands}</p>`
+        return `<p><strong>${label}</strong> ${eq.enabled ? 'on' : 'bypassed'} · gain ${eq.gain.toFixed(1)}<br>${bands}</p>`
       }
       return `<article class="guide-card">
         <h2>${escapeText(scene.name)}</h2>

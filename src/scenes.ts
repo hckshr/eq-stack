@@ -22,8 +22,8 @@ import {
 
 const STORAGE_KEY = 'eq-stack.v1'
 
-function eq(enabled: boolean, gain: number, level: number, bands: number[]): EqState {
-  return { enabled, gain, level, bands: [...bands] }
+function eq(enabled: boolean, gain: number, bands: number[]): EqState {
+  return { enabled, gain, level: 0, bands: [...bands] }
 }
 
 /**
@@ -34,32 +34,32 @@ const FACTORY: Scene[] = [
   {
     name: 'Clean Sparkle Boost',
     order: '1>2',
-    eq1: eq(true, 1, 5, [0, 0, -1.5, 0, 2, 4, 3]),
-    eq2: eq(false, 2, 0, [0, 0.5, 1, 2, 1.5, 0.5, 0]),
+    eq1: eq(true, 1, [0, 0, -1.5, 0, 2, 4, 3]),
+    eq2: eq(false, 2, [0, 0.5, 1, 2, 1.5, 0.5, 0]),
   },
   {
     name: 'Mid-Hump OD',
     order: '1>2',
-    eq1: eq(true, 6, 1, [-4, -2, 1.5, 6, 4.5, 1, -2.5]),
-    eq2: eq(true, 2.5, 0, [-1.5, 0, 1, 2.5, 2, 1.5, 0]),
+    eq1: eq(true, 6, [-4, -2, 1.5, 6, 4.5, 1, -2.5]),
+    eq2: eq(true, 2.5, [-1.5, 0, 1, 2.5, 2, 1.5, 0]),
   },
   {
     name: 'Stacked Lead',
     order: '1>2',
-    eq1: eq(true, 7, 1.5, [-3, -1, 2.5, 5, 4, 2, 0]),
-    eq2: eq(true, 5.5, 2.5, [-2, 0, 1.5, 3.5, 4.5, 3, 1]),
+    eq1: eq(true, 7, [-3, -1, 2.5, 5, 4, 2, 0]),
+    eq2: eq(true, 5.5, [-2, 0, 1.5, 3.5, 4.5, 3, 1]),
   },
   {
     name: 'Fat Neck Push',
     order: '2>1',
-    eq1: eq(true, 3.5, 3, [6, 4.5, 2.5, 0.5, 0, -1, -2]),
-    eq2: eq(true, 2, 1.5, [3, 2.5, 1.5, 0, 0.5, 0, -1]),
+    eq1: eq(true, 3.5, [6, 4.5, 2.5, 0.5, 0, -1, -2]),
+    eq2: eq(true, 2, [3, 2.5, 1.5, 0, 0.5, 0, -1]),
   },
   {
     name: 'Flat Unity',
     order: '1>2',
-    eq1: eq(true, 0, 0, emptyBands()),
-    eq2: eq(true, 0, 0, emptyBands()),
+    eq1: eq(true, 0, emptyBands()),
+    eq2: eq(true, 0, emptyBands()),
   },
 ]
 
@@ -70,7 +70,7 @@ export function createFactoryScenes(): Scene[] {
 const GUIDE_NOTES: { note: string; how: string }[] = [
   {
     note: 'A bright clean boost. The top end opens the guitar up without turning it into distortion. EQ 2 is bypassed until you want a second, softer push.',
-    how: 'Load it into the slot you are on, then trim Vol on the pedal until it sits in front of the band. Hold 1+4 if you only want EQ 1 stored.',
+    how: 'Load it into the slot you are on, then trim Out until it sits in front of the band. Hold 1+4 if you only want EQ 1 stored.',
   },
   {
     note: 'A mid-hump overdrive. The 800 Hz peak helps a solo cut, and the lows are pulled back so it does not get muddy.',
@@ -110,8 +110,8 @@ export function createEmptyScenes(): Scene[] {
     cloneScene({
       name: 'Empty',
       order: '1>2',
-      eq1: eq(true, 0, 0, emptyBands()),
-      eq2: eq(true, 0, 0, emptyBands()),
+      eq1: eq(true, 0, emptyBands()),
+      eq2: eq(true, 0, emptyBands()),
       eq1Included: false,
       eq2Included: false,
     }),
@@ -123,7 +123,7 @@ export function slotEmpty(scene: Scene): boolean {
 }
 
 export function flatEq(): EqState {
-  return eq(true, 0, 0, emptyBands())
+  return eq(true, 0, emptyBands())
 }
 
 export function scenesFingerprint(scenes: Scene[]): string {
@@ -137,13 +137,13 @@ function normalizeScene(scene: Scene): Scene {
     eq1: {
       enabled: scene.eq1.enabled,
       gain: scene.eq1.gain,
-      level: scene.eq1.level,
+      level: 0,
       bands: [...scene.eq1.bands],
     },
     eq2: {
       enabled: scene.eq2.enabled,
       gain: scene.eq2.gain,
-      level: scene.eq2.level,
+      level: 0,
       bands: [...scene.eq2.bands],
     },
     bandSets: readSets(scene.bandSets),
@@ -176,9 +176,6 @@ function isEq(value: unknown): value is EqState {
     typeof eqState.gain === 'number' &&
     eqState.gain >= 0 &&
     eqState.gain <= 10 &&
-    typeof eqState.level === 'number' &&
-    eqState.level >= -15 &&
-    eqState.level <= 15 &&
     Array.isArray(eqState.bands) &&
     eqState.bands.length === 7 &&
     eqState.bands.every((band) => typeof band === 'number' && band >= -15 && band <= 15)
@@ -220,6 +217,7 @@ export function loadRig(): SavedRig | null {
     if (typeof active !== 'number' || active < 0 || active > 5) return null
     if (focus !== 1 && focus !== 2) return null
     if (typeof param !== 'number' || param < 0 || param > 8) return null
+    // Older saves used index 8 for the removed per-EQ level. Land on the last band.
     if (mode !== 'scene' && mode !== 'stomp') return null
     if (view !== 'focus' && view !== 'stack') return null
     if (typeof data.amp !== 'boolean') return null
@@ -227,7 +225,7 @@ export function loadRig(): SavedRig | null {
       scenes,
       active,
       focus,
-      param,
+      param: Math.min(param, 7),
       mode,
       view,
       amp: data.amp,

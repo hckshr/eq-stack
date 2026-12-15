@@ -44,7 +44,7 @@ export const BUILTIN_SETS: BandSet[] = [
 ]
 
 export type LoopId = 'clean' | 'blues' | 'chug' | 'lead'
-export type ParamKind = 'gain' | 'band' | 'level'
+export type ParamKind = 'gain' | 'band'
 
 export interface ParamDef {
   kind: ParamKind
@@ -55,14 +55,16 @@ export interface ParamDef {
 export const PARAMS: ParamDef[] = [
   { kind: 'gain', label: 'GAIN' },
   ...BANDS.map((band, index) => ({ kind: 'band' as const, label: band.label, band: index })),
-  { kind: 'level', label: 'LEVEL' },
 ]
 
 export interface EqState {
   enabled: boolean
   /** Drive into the soft clipper, 0 (clean) to 10 (heavy). */
   gain: number
-  /** Post-EQ output trim in dB, −15 to +15. */
+  /**
+   * Kept so older saves still parse. Always unity (0 dB).
+   * The only output trim is the master Out knob.
+   */
   level: number
   /** Seven band gains in dB, low to high, −15 to +15. */
   bands: number[]
@@ -144,7 +146,6 @@ export function formatGain(value: number): string {
 
 export function paramValue(eq: EqState, param: ParamDef): string {
   if (param.kind === 'gain') return formatGain(eq.gain)
-  if (param.kind === 'level') return formatDb(eq.level)
   return formatDb(eq.bands[param.band ?? 0] ?? 0)
 }
 
@@ -156,7 +157,7 @@ export function cloneEq(eq: EqState): EqState {
   return {
     enabled: eq.enabled,
     gain: eq.gain,
-    level: eq.level,
+    level: 0,
     bands: [...eq.bands],
   }
 }

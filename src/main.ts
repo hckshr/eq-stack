@@ -124,7 +124,7 @@ const view = mount(document.getElementById('app')!, {
   editHint: () => setStatus('HOLD TO EDIT', 1000),
   nudgeOutput: (dir) => nudgeOutput(dir),
   resetOutput: () => resetOutput(),
-  nudgeEq: (eq, kind, dir) => nudgeEq(eq, kind, dir),
+  nudgeEq: (eq, dir) => nudgeEq(eq, dir),
   toggleRideBand: (eq, band) => toggleRideBand(eq, band),
   rideStop: (key) => rideStop(key),
   nudgeRide: (dir) => nudgeRide(dir),
@@ -349,7 +349,6 @@ function nudgeParam(dir: -1 | 1): void {
   const eq = focused()
   const param = PARAMS[state.param]
   if (param.kind === 'gain') eq.gain = clamp(roundTo(eq.gain + dir * STEP, STEP), 0, 10)
-  else if (param.kind === 'level') eq.level = clamp(roundTo(eq.level + dir * STEP, STEP), -15, 15)
   else eq.bands[param.band ?? 0] = clamp(roundTo(eq.bands[param.band ?? 0] + dir * STEP, STEP), -15, 15)
   mirror(state.focus)
   pushAudio()
@@ -360,7 +359,6 @@ function resetParam(): void {
   const eq = focused()
   const param = PARAMS[state.param]
   if (param.kind === 'gain') eq.gain = 0
-  else if (param.kind === 'level') eq.level = 0
   else eq.bands[param.band ?? 0] = 0
   mirror(state.focus)
   pushAudio()
@@ -619,10 +617,9 @@ function zeroRide(): void {
   render()
 }
 
-function nudgeEq(eqNum: FocusEq, kind: 'gain' | 'level', dir: -1 | 1): void {
+function nudgeEq(eqNum: FocusEq, dir: -1 | 1): void {
   const eq = eqNum === 1 ? state.liveEq1 : state.liveEq2
-  if (kind === 'gain') eq.gain = clamp(roundTo(eq.gain + dir * STEP, STEP), 0, 10)
-  else eq.level = clamp(roundTo(eq.level + dir * STEP, STEP), -15, 15)
+  eq.gain = clamp(roundTo(eq.gain + dir * STEP, STEP), 0, 10)
   state.focus = eqNum
   mirror(eqNum)
   pushAudio()
@@ -915,7 +912,6 @@ function toModel(): ViewModel {
     grabLabel: state.grab ? `EQ ${state.grabEq} · ${rideLabel(scene, state.grabKey, state.series)}` : '',
     grabValue: grabValueText(scene),
     eqGainText: [formatGain(state.liveEq1.gain), formatGain(state.liveEq2.gain)],
-    eqLevelText: [formatDb(state.liveEq1.level), formatDb(state.liveEq2.level)],
     eq1Included: scene.eq1Included !== false,
     eq2Included: scene.eq2Included !== false,
     rideStops: state.grab
