@@ -864,9 +864,9 @@ function toModel(): ViewModel {
     state.loop === 'take' ? 'Take' : (LOOP_INFO.find((item) => item.id === state.loop)?.title ?? 'Clean Chords')
   return {
     ui: state.ui,
-    sceneName: slotEmpty(scene) ? 'Empty' : scene.name,
+    sceneName: `Preset ${state.active + 1}`,
     sceneIndex: state.active,
-    scenePos: `PRESET ${state.active + 1}`,
+    scenePos: `Preset ${state.active + 1}`,
     banner: banner(),
     status: state.status,
     order: state.liveOrder,
@@ -880,19 +880,19 @@ function toModel(): ViewModel {
     selectedBand: param.kind === 'band' ? (param.band ?? null) : null,
     view: state.view,
     mode: state.mode,
-    bankLabel: `PRESET ${state.active + 1}`,
+    bankLabel: `Preset ${state.active + 1}`,
     amp: state.amp,
     dirty: isDirty(),
     confirm: state.confirm,
     stomps: stompModels(),
     hint: state.grab
       ? 'Tap curves to stack bands · left/right moves · D or esc exits'
-      : '1 EQ1 · 2 EQ2 · 3 swap · 4 next preset · hold 1+4 or 2+4 to save or clear',
+      : 'Front: EQ 1, EQ 2, Boost · back: Swap, Preset · hold EQ 1+Preset or EQ 2+Preset to save or clear',
     keys:
       state.ui === 'play'
         ? state.grab
           ? 'left/right band · up/down cut · 0 zero · D or esc exit · B boost'
-          : '1–4 switches · hold 1+4 or 2+4 save/clear · B boost · D ride · E edit'
+          : '1 EQ1 · 2 EQ2 · 3 swap · 4 preset · hold 1+4 or 2+4 save/clear · B boost · D ride · E edit'
         : 'left/right param · up/down value · 0 reset · 1–4 switches · B boost · space play · esc play',
     inputLabel: state.recording ? 'RECORDING · MIC IS NOT MONITORED' : state.playing ? `INPUT · ${loopTitle}` : loopTitle,
     loop: state.loop,
@@ -937,14 +937,8 @@ function grabValueText(scene: Scene): string {
   return formatDb(average)
 }
 
-function shortScene(name: string): string {
-  const trimmed = name.trim().replace(/\s+(boost|od|push)$/i, '')
-  return trimmed || name.trim()
-}
-
 function stompModels(): ViewModel['stomps'] {
-  const next = state.scenes[(state.active + 1) % 6]
-  const nextTitle = shortScene(next.name)
+  const nextNumber = ((state.active + 1) % 6) + 1
   const eq1On = state.liveEq1.enabled
   const eq2On = state.liveEq2.enabled
   return [
@@ -970,11 +964,11 @@ function stompModels(): ViewModel['stomps'] {
       aria: `Swap order. Currently ${state.liveOrder === '1>2' ? '1 to 2' : '2 to 1'}.`,
     },
     {
-      caption: `P${((state.active + 1) % 6) + 1} ${slotEmpty(next) ? 'Empty' : nextTitle}`,
+      caption: `Preset ${nextNumber}`,
       lit: false,
       held: down(3),
       mark: '',
-      aria: `Next preset, ${next.name}. Hold with EQ 1 or EQ 2 to save or clear that block.`,
+      aria: `Next preset, Preset ${nextNumber}. Hold with EQ 1 or EQ 2 to save or clear that block.`,
     },
   ]
 }
