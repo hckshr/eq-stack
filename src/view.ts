@@ -115,7 +115,6 @@ export function mount(root: HTMLElement, actions: Actions): View {
   root.innerHTML = SHELL
   const pedal = must<HTMLElement>('pedal')
   const viz = must<HTMLCanvasElement>('viz')
-  const playPanel = must<HTMLElement>('play-panel')
   const editPanel = must<HTMLElement>('edit-panel')
   const playOled = must<HTMLElement>('play-oled')
   const editOled = must<HTMLElement>('edit-oled')
@@ -140,7 +139,6 @@ export function mount(root: HTMLElement, actions: Actions): View {
   const g2Value = must<HTMLElement>('g2-value')
   const setList = must<HTMLElement>('set-list')
   const editHold = must<HTMLButtonElement>('edit-hold')
-  const editLabel = must<HTMLElement>('edit-label')
   const sceneName = must<HTMLElement>('scene-name')
   const scenePos = must<HTMLElement>('scene-pos')
   const status = must<HTMLElement>('status')
@@ -179,6 +177,17 @@ export function mount(root: HTMLElement, actions: Actions): View {
   const outDb = must<HTMLElement>('out-db')
   const playOutDb = must<HTMLElement>('play-out-db')
   const takeBtn = must<HTMLButtonElement>('loop-take')
+  const lcdValue = must<HTMLElement>('lcd-value')
+  let shown: { g1: string; g2: string; out: string } | null = null
+  let lcdTimer = 0
+  function flashLcd(line: string): void {
+    lcdValue.textContent = line
+    lcdValue.hidden = false
+    window.clearTimeout(lcdTimer)
+    lcdTimer = window.setTimeout(() => {
+      lcdValue.hidden = true
+    }, 1100)
+  }
 
   bindTap(must('prev'), () => actions.cycleParam(-1))
   bindTap(must('next'), () => actions.cycleParam(1))
@@ -210,12 +219,6 @@ export function mount(root: HTMLElement, actions: Actions): View {
   bindTap(must('back-play'), () => actions.setUi('play'))
   bindTap(badge0, () => actions.toggleEq(eqOf(badge0)))
   bindTap(badge1, () => actions.toggleEq(eqOf(badge1)))
-  bindHold(must('out-minus'), () => actions.nudgeOutput(-1))
-  bindHold(must('out-plus'), () => actions.nudgeOutput(1))
-  bindHold(must('g1-minus'), () => actions.nudgeEq(1, -1))
-  bindHold(must('g1-plus'), () => actions.nudgeEq(1, 1))
-  bindHold(must('g2-minus'), () => actions.nudgeEq(2, -1))
-  bindHold(must('g2-plus'), () => actions.nudgeEq(2, 1))
   bindKnob(must('g1-knob'), (dir) => actions.nudgeEq(1, dir))
   bindKnob(must('g2-knob'), (dir) => actions.nudgeEq(2, dir))
   bindKnob(must('out-knob'), (dir) => actions.nudgeOutput(dir))
@@ -308,10 +311,8 @@ export function mount(root: HTMLElement, actions: Actions): View {
     pedal.dataset.boosting = String(next.boosting)
     pedal.dataset.grab = String(next.grab)
     pedal.classList.toggle('is-grab', next.grab)
-    playPanel.hidden = editing
     editPanel.hidden = !editing
 
-    editLabel.textContent = editing ? 'PLAY' : 'HOLD EDIT'
     editHold.setAttribute('aria-label', editing ? 'Back to play' : 'Hold to edit')
     editHold.classList.toggle('is-back', editing)
 
@@ -329,6 +330,12 @@ export function mount(root: HTMLElement, actions: Actions): View {
     heroBase.textContent = `SET ${next.outputBaseText}`
     g1Value.textContent = next.eqGainText[0]
     g2Value.textContent = next.eqGainText[1]
+    if (shown) {
+      if (shown.g1 !== next.eqGainText[0]) flashLcd(`EQ 1  ${next.eqGainText[0]}`)
+      else if (shown.g2 !== next.eqGainText[1]) flashLcd(`EQ 2  ${next.eqGainText[1]}`)
+      else if (shown.out !== next.outputText) flashLcd(`OUT  ${next.outputText}`)
+    }
+    shown = { g1: next.eqGainText[0], g2: next.eqGainText[1], out: next.outputText }
     paintKnob(must('g1-knob'), next.eqGainText[0])
     paintKnob(must('g2-knob'), next.eqGainText[1])
     paintKnob(must('out-knob'), next.outputText)
@@ -408,7 +415,6 @@ export function mount(root: HTMLElement, actions: Actions): View {
       if (stomp.held) ui.button.classList.remove('charging')
       ui.button.setAttribute('aria-pressed', String(stomp.lit))
       ui.button.setAttribute('aria-label', stomp.aria)
-      ui.caption.textContent = stomp.caption
       ui.caption.title = stomp.caption
       ui.col.classList.toggle('lit', stomp.lit)
       ui.col.classList.toggle('held', stomp.held)
@@ -785,8 +791,6 @@ function bindPressHold(el: HTMLElement, opts: PressHoldOptions): void {
 function knobFace(opts: {
   id: string
   valueId: string
-  minusId: string
-  plusId: string
   name: string
   label: string
   min: number
@@ -808,12 +812,8 @@ function knobFace(opts: {
           <span class="knob-cap"><span class="knob-pointer"></span></span>
         </span>
       </div>
-      <span class="knob-name">${opts.name}</span>
-      <span class="mini-value" id="${opts.valueId}">${opts.value}</span>
-      <span class="knob-step">
-        <button type="button" class="hw tiny" id="${opts.minusId}" aria-label="Decrease ${opts.label}">−</button>
-        <button type="button" class="hw tiny" id="${opts.plusId}" aria-label="Increase ${opts.label}">+</button>
-      </span>
+      <span class="silk">${opts.name}</span>
+      <span class="sr" id="${opts.valueId}">${opts.value}</span>
     </div>`
 }
 
@@ -827,18 +827,22 @@ const SHELL = `
   <div class="column">
   <div class="rig">
     <section class="pedal is-play" id="pedal" data-ui="play" aria-label="EQ Stack pedal">
+      <span class="screw corner c1" aria-hidden="true"></span>
+      <span class="screw corner c2" aria-hidden="true"></span>
+      <span class="screw corner c3" aria-hidden="true"></span>
+      <span class="screw corner c4" aria-hidden="true"></span>
+      <span class="jack jack-in" aria-hidden="true"><i>In</i></span>
+      <span class="jack jack-out" aria-hidden="true"><i>Out</i></span>
       <header class="nameplate">
-        <span class="screw" aria-hidden="true"></span>
         <div class="brand">
           <div class="logo">EQ STACK</div>
           <div class="sub">DUAL 7-BAND · SERIES</div>
         </div>
+        <span class="power" id="power" title="Audio engine"></span>
         <button type="button" class="edit-hold" id="edit-hold" aria-label="Hold to edit">
           <span class="edit-fill" aria-hidden="true"></span>
-          <span class="edit-label" id="edit-label">HOLD EDIT</span>
+          <span class="edit-label">Edit</span>
         </button>
-        <span class="power" id="power" title="Audio engine"></span>
-        <span class="screw" aria-hidden="true"></span>
       </header>
 
       <div id="play-panel" class="play-panel">
@@ -852,6 +856,8 @@ const SHELL = `
               </span>
             </div>
             <div class="play-scene" id="play-scene" aria-live="polite"></div>
+            <div class="lcd-value" id="lcd-value" hidden></div>
+            <div class="hero-base" id="hero-base" hidden>SET 0.0 dB</div>
             <div class="curve-row">
               <div class="curve-card is-eq1" id="card-1">
                 <div class="curve-head">
@@ -880,45 +886,66 @@ const SHELL = `
                 <em id="play-out-db">—</em>
               </div>
             </div>
+            <div class="grab-bar" id="grab-bar" hidden>
+              <div class="grab-head">
+                <span id="grab-title">Ride</span>
+                <button type="button" class="hw tiny" id="grab-exit">Exit</button>
+              </div>
+              <div class="ride-stops" id="ride-stops"></div>
+              <div class="mini-row grab-nudge">
+                <button type="button" class="hw tiny" id="grab-minus" aria-label="Cut the riding bands">−</button>
+                <span class="mini-value" id="grab-value">0.0 dB</span>
+                <button type="button" class="hw tiny" id="grab-plus" aria-label="Boost the riding bands">+</button>
+                <button type="button" class="hw tiny" id="grab-keep">Keep</button>
+              </div>
+            </div>
             <div class="flash-wash" aria-hidden="true"></div>
           </div>
         </div>
 
         <div class="face-row">
           <div class="knob-board">
-            ${knobFace({ id: 'g1-knob', valueId: 'g1-value', minusId: 'g1-minus', plusId: 'g1-plus', name: 'EQ 1<small>Gain</small>', label: 'EQ 1 gain', min: 0, max: 10, value: '0.0', deg: '-135deg', tone: 'is-eq1' })}
-            ${knobFace({ id: 'out-knob', valueId: 'out-value', minusId: 'out-minus', plusId: 'out-plus', name: 'Out', label: 'Master output', min: -15, max: 15, value: '0.0 dB', deg: '0deg', tone: 'is-out' })}
-            ${knobFace({ id: 'g2-knob', valueId: 'g2-value', minusId: 'g2-minus', plusId: 'g2-plus', name: 'EQ 2<small>Gain</small>', label: 'EQ 2 gain', min: 0, max: 10, value: '0.0', deg: '-135deg', tone: 'is-eq2' })}
+            ${knobFace({ id: 'g1-knob', valueId: 'g1-value', name: 'EQ 1<small>Gain</small>', label: 'EQ 1 gain', min: 0, max: 10, value: '0.0', deg: '-135deg', tone: 'is-eq1' })}
+            ${knobFace({ id: 'out-knob', valueId: 'out-value', name: 'Out', label: 'Master output', min: -15, max: 15, value: '0.0 dB', deg: '0deg', tone: 'is-out' })}
+            ${knobFace({ id: 'g2-knob', valueId: 'g2-value', name: 'EQ 2<small>Gain</small>', label: 'EQ 2 gain', min: 0, max: 10, value: '0.0', deg: '-135deg', tone: 'is-eq2' })}
           </div>
-          <div class="boost-side">
-            <div class="boost-label">Boost</div>
+        </div>
+
+      </div>
+
+      <div class="switch-field">
+        <div class="stomps">
+          ${[2, 3, 0, 1]
+            .map((index) => {
+              const silk = ['EQ 1', 'EQ 2', 'Swap', 'Preset'][index]
+              return `
+            <div class="stomp-col" data-led="${'abcd'[index]}">
+              <span class="foot-led" aria-hidden="true"></span>
+              <button type="button" class="stomp" id="stomp-${index}" data-led="${'abcd'[index]}" aria-keyshortcuts="${index + 1}">
+                <span class="nut" aria-hidden="true"></span>
+                <span class="halo" aria-hidden="true"></span>
+                <span class="cap">${index + 1}</span>
+              </button>
+              <div class="silk stomp-caption" id="stomp-caption-${index}">${silk}</div>
+            </div>`
+            })
+            .join('')}
+        </div>
+        <div class="boost-bay">
+          <div class="stomp-col boost-col">
             <span class="foot-led" aria-hidden="true"></span>
             <button type="button" class="stomp boost-hold" id="boost-hold" aria-label="Hold for a momentary boost">
               <span class="nut" aria-hidden="true"></span>
               <span class="halo" aria-hidden="true"></span>
               <span class="cap">B</span>
             </button>
+            <div class="silk">Boost</div>
           </div>
         </div>
-        <div class="hero-base" id="hero-base" hidden>SET 0.0 dB</div>
-
-        <div class="grab-bar" id="grab-bar" hidden>
-          <div class="grab-head">
-            <span id="grab-title">Ride</span>
-            <button type="button" class="hw tiny" id="grab-exit">Exit</button>
-          </div>
-          <div class="ride-stops" id="ride-stops"></div>
-          <div class="mini-row grab-nudge">
-            <button type="button" class="hw tiny" id="grab-minus" aria-label="Cut the riding bands">−</button>
-            <span class="mini-value" id="grab-value">0.0 dB</span>
-            <button type="button" class="hw tiny" id="grab-plus" aria-label="Boost the riding bands">+</button>
-            <button type="button" class="hw tiny" id="grab-keep">Keep</button>
-          </div>
-        </div>
-
       </div>
+    </section>
 
-      <div id="edit-panel" class="edit-panel" hidden>
+    <div id="edit-panel" class="edit-panel workshop" hidden>
         <button type="button" class="hw back-play" id="back-play">Back to Play</button>
         <p class="edit-note">Bands, gain, order, scenes, boost, and saved band sets. The loop keeps playing.</p>
 
@@ -1019,29 +1046,10 @@ const SHELL = `
         </div>
       </div>
 
-      <div class="stomp-deck">
-        <div class="stomps">
-          ${[2, 3, 0, 1]
-            .map(
-              (index) => `
-            <div class="stomp-col" data-led="${'abcd'[index]}">
-              <span class="foot-led" aria-hidden="true"></span>
-              <button type="button" class="stomp" id="stomp-${index}" data-led="${'abcd'[index]}" aria-keyshortcuts="${index + 1}">
-                <span class="nut" aria-hidden="true"></span>
-                <span class="halo" aria-hidden="true"></span>
-                <span class="cap">${index + 1}</span>
-              </button>
-              <div class="stomp-caption" id="stomp-caption-${index}"></div>
-            </div>`,
-            )
-            .join('')}
-        </div>
-        <p class="hint" id="hint"></p>
-      </div>
-      <p class="keys" id="keys"></p>
-    </section>
   </div>
   <aside class="bench" aria-label="Preset guide">
+    <p class="hint" id="hint"></p>
+    <p class="keys" id="keys"></p>
     <button type="button" class="guide-open" id="guide-open" aria-expanded="false">Preset guide</button>
     <div id="guide" hidden>
       <p class="guide-lead">Suggested setups. Nothing here is on the pedal until you load it into the slot you are on. Then hold 1+4 or 2+4 if you only want one EQ stored.</p>
