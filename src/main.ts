@@ -11,25 +11,18 @@ import {
   BUILTIN_SETS,
   DEFAULT_BOOST_GAIN,
   DEFAULT_BOOST_LEVEL,
-  DEFAULT_EXP_MIDI,
-  DEFAULT_EXP_SCREEN,
-  DEFAULT_MIDI_CC,
-  DEFAULT_MIDI_CHANNEL,
   DEFAULT_OUTPUT,
-  EXP_TARGETS,
   OUTPUT_MAX,
   OUTPUT_MIN,
   PARAMS,
   clamp,
   cloneEq,
   emptyBands,
-  expLabel,
   formatDb,
   formatGain,
   paramValue,
   roundTo,
   LOOP_INFO,
-  type ExpTarget,
   type FocusEq,
   type FootMode,
   type LoopId,
@@ -59,21 +52,10 @@ const state = {
   output: loaded?.output ?? DEFAULT_OUTPUT,
   boostLevel: loaded?.boostLevel ?? DEFAULT_BOOST_LEVEL,
   boostGain: loaded?.boostGain ?? DEFAULT_BOOST_GAIN,
-  midiCc: loaded?.midiCc ?? DEFAULT_MIDI_CC,
-  midiChannel: loaded?.midiChannel ?? DEFAULT_MIDI_CHANNEL,
-  savedMidiCc: loaded?.midiCc ?? DEFAULT_MIDI_CC,
-  savedMidiChannel: loaded?.midiChannel ?? DEFAULT_MIDI_CHANNEL,
   grab: false,
   grabEq: 1 as FocusEq,
   grabKey: 'b3',
   series: [] as number[],
-  expPos: 0.5,
-  expAnchor: null as { t: number; bases: number[] } | null,
-  midiCaught: false,
-  midiLast: null as number | null,
-  midiLearning: false,
-  midiInputs: 0,
-  midiGate: 'idle' as 'idle' | 'unsupported' | 'blocked' | 'ready',
   boosting: false,
   liveEq1: cloneEq(bootLive?.eq1 ?? (loaded ? boot.eq1 : fresh)),
   liveEq2: cloneEq(bootLive?.eq2 ?? (loaded ? boot.eq2 : fresh)),
@@ -142,14 +124,7 @@ const view = mount(document.getElementById('app')!, {
   editHint: () => setStatus('HOLD TO EDIT', 1000),
   nudgeOutput: (dir) => nudgeOutput(dir),
   resetOutput: () => resetOutput(),
-  nudgeEq: (eq, kind, dir) => nudgeEq(eq, kind, dir),
-  setExp: (value) => setExpPos(value, true),
-  cycleExp: (which) => cycleExp(which),
-  learnMidi: () => {
-    state.midiLearning = !state.midiLearning
-    void enableMidi()
-    render()
-  },
+  nudgeEq: (eq, dir) => nudgeEq(eq, dir),
   toggleRideBand: (eq, band) => toggleRideBand(eq, band),
   rideStop: (key) => rideStop(key),
   nudgeRide: (dir) => nudgeRide(dir),
@@ -226,12 +201,6 @@ window.addEventListener('keydown', (event) => {
       return
     }
     if (state.ui === 'edit') setUi('play')
-    return
-  }
-  if (code === 'BracketLeft' || code === 'BracketRight') {
-    event.preventDefault()
-    const dir = code === 'BracketRight' ? 1 : -1
-    setExpPos(state.expPos + dir * 0.02, true)
     return
   }
   if (state.ui === 'play' && state.grab) {
@@ -380,7 +349,6 @@ function nudgeParam(dir: -1 | 1): void {
   const eq = focused()
   const param = PARAMS[state.param]
   if (param.kind === 'gain') eq.gain = clamp(roundTo(eq.gain + dir * STEP, STEP), 0, 10)
-  else if (param.kind === 'level') eq.level = clamp(roundTo(eq.level + dir * STEP, STEP), -15, 15)
   else eq.bands[param.band ?? 0] = clamp(roundTo(eq.bands[param.band ?? 0] + dir * STEP, STEP), -15, 15)
   mirror(state.focus)
   pushAudio()
@@ -391,7 +359,6 @@ function resetParam(): void {
   const eq = focused()
   const param = PARAMS[state.param]
   if (param.kind === 'gain') eq.gain = 0
-  else if (param.kind === 'level') eq.level = 0
   else eq.bands[param.band ?? 0] = 0
   mirror(state.focus)
   pushAudio()
@@ -572,7 +539,6 @@ function loadGuide(index: number): void {
   state.liveEq1 = cloneEq(recipe.scene.eq1)
   state.liveEq2 = cloneEq(recipe.scene.eq2)
   state.liveOrder = recipe.scene.order
-  state.expAnchor = null
   pushAudio()
   setStatus(persist() ? 'LOADED' : 'SAVE FAILED', 1400)
 }
@@ -583,7 +549,6 @@ function enterGrab(eq: FocusEq, key: string): void {
   state.focus = eq
   state.grabKey = key
   state.series = []
-  state.expAnchor = null
   render()
 }
 
@@ -591,7 +556,6 @@ function exitGrab(): void {
   if (!state.grab) return
   state.grab = false
   state.series = []
-  state.expAnchor = null
   render()
 }
 
@@ -603,7 +567,6 @@ function stepRide(dir: -1 | 1): void {
   const next = (index + dir + list.length) % list.length
   state.grabKey = list[next].key
   state.series = []
-  state.expAnchor = null
   render()
 }
 
@@ -611,7 +574,6 @@ function rideStop(key: string): void {
   state.grab = true
   state.grabKey = key
   state.series = []
-  state.expAnchor = null
   render()
 }
 
@@ -632,7 +594,6 @@ function toggleRideBand(eq: FocusEq, band: number): void {
     state.grabKey = 'series'
     state.series = next
   }
-  state.expAnchor = null
   render()
 }
 
@@ -642,7 +603,6 @@ function nudgeRide(dir: -1 | 1): void {
   for (const index of bandsFor(current(), state.grabKey, state.series)) {
     eq.bands[index] = clamp(roundTo((eq.bands[index] ?? 0) + dir * STEP, STEP), -15, 15)
   }
-  state.expAnchor = null
   mirror(state.grabEq)
   pushAudio()
   render()
@@ -652,16 +612,14 @@ function zeroRide(): void {
   if (!state.grab) return
   const eq = state.grabEq === 1 ? state.liveEq1 : state.liveEq2
   for (const index of bandsFor(current(), state.grabKey, state.series)) eq.bands[index] = 0
-  state.expAnchor = null
   mirror(state.grabEq)
   pushAudio()
   render()
 }
 
-function nudgeEq(eqNum: FocusEq, kind: 'gain' | 'level', dir: -1 | 1): void {
+function nudgeEq(eqNum: FocusEq, dir: -1 | 1): void {
   const eq = eqNum === 1 ? state.liveEq1 : state.liveEq2
-  if (kind === 'gain') eq.gain = clamp(roundTo(eq.gain + dir * STEP, STEP), 0, 10)
-  else eq.level = clamp(roundTo(eq.level + dir * STEP, STEP), -15, 15)
+  eq.gain = clamp(roundTo(eq.gain + dir * STEP, STEP), 0, 10)
   state.focus = eqNum
   mirror(eqNum)
   pushAudio()
@@ -680,7 +638,6 @@ function keepSet(): void {
   scene.bandSets = [...sets, { name, bands: [...bands] }].slice(0, 4)
   state.grabKey = `s:${name}`
   state.series = []
-  state.expAnchor = null
   render()
 }
 
@@ -690,169 +647,8 @@ function deleteSet(name: string): void {
   if (state.grabKey === `s:${name}`) {
     state.grabKey = 'b3'
     state.series = []
-    state.expAnchor = null
   }
   render()
-}
-
-function sceneExp(which: 'screen' | 'midi'): ExpTarget {
-  const scene = current()
-  if (which === 'screen') return scene.expScreen ?? DEFAULT_EXP_SCREEN
-  return scene.expMidi ?? DEFAULT_EXP_MIDI
-}
-
-function cycleExp(which: 'screen' | 'midi'): void {
-  const scene = current()
-  const currentId = sceneExp(which)
-  const index = EXP_TARGETS.findIndex((item) => item.id === currentId)
-  const next = EXP_TARGETS[(index + 1) % EXP_TARGETS.length].id
-  if (which === 'screen') scene.expScreen = next
-  else {
-    scene.expMidi = next
-    state.midiCaught = false
-    state.midiLast = null
-  }
-  state.expAnchor = null
-  render()
-}
-
-function setExpPos(value: number, fromUser: boolean): void {
-  state.expPos = clamp(value, 0, 1)
-  if (fromUser) applyTarget(sceneExp('screen'), state.expPos)
-  else render()
-}
-
-function applyTarget(target: ExpTarget, amount: number): void {
-  if (target === 'off') {
-    render()
-    return
-  }
-  if (target === 'bands') {
-    if (!state.grab) {
-      render()
-      return
-    }
-    applyBandPedal(amount)
-    return
-  }
-  if (target === 'eq1.gain') state.liveEq1.gain = gainFromPedal(amount)
-  else if (target === 'eq1.level') state.liveEq1.level = dbFromPedal(amount)
-  else if (target === 'eq2.gain') state.liveEq2.gain = gainFromPedal(amount)
-  else if (target === 'eq2.level') state.liveEq2.level = dbFromPedal(amount)
-  else state.output = dbFromPedal(amount)
-  if (target.startsWith('eq1')) mirror(1)
-  else if (target.startsWith('eq2')) mirror(2)
-  pushAudio()
-  render()
-}
-
-function gainFromPedal(amount: number): number {
-  return clamp(roundTo(amount * 10, 0.1), 0, 10)
-}
-
-function dbFromPedal(amount: number): number {
-  return clamp(roundTo(-15 + amount * 30, 0.1), -15, 15)
-}
-
-function applyBandPedal(amount: number): void {
-  const eq = state.grabEq === 1 ? state.liveEq1 : state.liveEq2
-  const selected = bandsFor(current(), state.grabKey, state.series)
-  if (!state.expAnchor) {
-    state.expAnchor = { t: amount, bases: [...eq.bands] }
-    render()
-    return
-  }
-  const delta = (amount - state.expAnchor.t) * 30
-  for (const index of selected) {
-    const base = state.expAnchor.bases[index] ?? 0
-    eq.bands[index] = clamp(roundTo(base + delta, 0.1), -15, 15)
-  }
-  mirror(state.grabEq)
-  pushAudio()
-  render()
-}
-
-function normalizeTarget(target: ExpTarget): number {
-  const scene = current()
-  if (target === 'eq1.gain') return state.liveEq1.gain / 10
-  if (target === 'eq2.gain') return state.liveEq2.gain / 10
-  if (target === 'eq1.level') return (state.liveEq1.level + 15) / 30
-  if (target === 'eq2.level') return (state.liveEq2.level + 15) / 30
-  if (target === 'output') return (state.output + 15) / 30
-  if (target === 'bands' && state.grab) {
-    const eq = state.grabEq === 1 ? state.liveEq1 : state.liveEq2
-    const selected = bandsFor(scene, state.grabKey, state.series)
-    const average = selected.reduce((sum, index) => sum + (eq.bands[index] ?? 0), 0) / selected.length
-    return (average + 15) / 30
-  }
-  return state.expPos
-}
-
-function crossed(current: number, previous: number, next: number): boolean {
-  return (previous <= current && next >= current) || (previous >= current && next <= current)
-}
-
-let midiAccess: MIDIAccess | null = null
-
-async function enableMidi(): Promise<void> {
-  if (midiAccess) return
-  if (!navigator.requestMIDIAccess) {
-    state.midiGate = 'unsupported'
-    return
-  }
-  try {
-    midiAccess = await navigator.requestMIDIAccess()
-    bindMidiInputs()
-    midiAccess.onstatechange = () => bindMidiInputs()
-    state.midiGate = 'ready'
-  } catch {
-    state.midiGate = 'blocked'
-  }
-  render()
-}
-
-function bindMidiInputs(): void {
-  if (!midiAccess) return
-  let count = 0
-  midiAccess.inputs.forEach((input) => {
-    count += 1
-    input.onmidimessage = (event) => onMidi(event)
-  })
-  state.midiInputs = count
-  render()
-}
-
-function onMidi(event: MIDIMessageEvent): void {
-  const data = event.data
-  if (!data || data.length < 3) return
-  const status = data[0]
-  if ((status & 0xf0) !== 0xb0) return
-  const cc = data[1]
-  const value = data[2]
-  const channel = (status & 0x0f) + 1
-  if (state.midiLearning) {
-    state.midiCc = cc
-    state.midiChannel = channel
-    state.midiLearning = false
-    state.midiCaught = false
-    state.midiLast = null
-    render()
-    return
-  }
-  if (cc !== state.midiCc || channel !== state.midiChannel) return
-  const amount = value / 127
-  const target = sceneExp('midi')
-  if (target === 'off') return
-  if (!state.midiCaught) {
-    const here = normalizeTarget(target)
-    if (state.midiLast != null && crossed(here, state.midiLast, amount)) state.midiCaught = true
-    state.midiLast = amount
-    if (!state.midiCaught) {
-      render()
-      return
-    }
-  }
-  applyTarget(target, amount)
 }
 
 function recall(index: number, announce: boolean): void {
@@ -863,9 +659,6 @@ function recall(index: number, announce: boolean): void {
   if (scene.eq2Included !== false) state.liveEq2 = cloneEq(scene.eq2)
   if (!slotEmpty(scene)) state.liveOrder = scene.order
   state.active = next
-  state.midiCaught = false
-  state.midiLast = null
-  state.expAnchor = null
   pushAudio()
   if (announce) setStatus(`PRESET ${next + 1}`, 1400)
   else render()
@@ -911,8 +704,6 @@ function persist(): boolean {
     output: state.output,
     boostLevel: state.boostLevel,
     boostGain: state.boostGain,
-    midiCc: state.midiCc,
-    midiChannel: state.midiChannel,
     live: { eq1: cloneEq(state.liveEq1), eq2: cloneEq(state.liveEq2), order: state.liveOrder },
   })
   if (ok) {
@@ -920,8 +711,6 @@ function persist(): boolean {
     state.savedOutput = state.output
     state.savedBoostLevel = state.boostLevel
     state.savedBoostGain = state.boostGain
-    state.savedMidiCc = state.midiCc
-    state.savedMidiChannel = state.midiChannel
     state.savedLive = liveFingerprint()
   }
   return ok
@@ -933,8 +722,6 @@ function isDirty(): boolean {
     state.output !== state.savedOutput ||
     state.boostLevel !== state.savedBoostLevel ||
     state.boostGain !== state.savedBoostGain ||
-    state.midiCc !== state.savedMidiCc ||
-    state.midiChannel !== state.savedMidiChannel ||
     liveFingerprint() !== state.savedLive
   )
 }
@@ -1104,8 +891,8 @@ function toModel(): ViewModel {
     keys:
       state.ui === 'play'
         ? state.grab
-          ? 'left/right band · up/down cut · [ ] pedal · 0 zero · D or esc exit · B boost'
-          : '1–4 switches · hold 1+4 or 2+4 save/clear · B boost · D ride · [ ] pedal · E edit'
+          ? 'left/right band · up/down cut · 0 zero · D or esc exit · B boost'
+          : '1–4 switches · hold 1+4 or 2+4 save/clear · B boost · D ride · E edit'
         : 'left/right param · up/down value · 0 reset · 1–4 switches · B boost · space play · esc play',
     inputLabel: state.recording ? 'RECORDING · MIC IS NOT MONITORED' : state.playing ? `INPUT · ${loopTitle}` : loopTitle,
     loop: state.loop,
@@ -1125,14 +912,8 @@ function toModel(): ViewModel {
     grabLabel: state.grab ? `EQ ${state.grabEq} · ${rideLabel(scene, state.grabKey, state.series)}` : '',
     grabValue: grabValueText(scene),
     eqGainText: [formatGain(state.liveEq1.gain), formatGain(state.liveEq2.gain)],
-    eqLevelText: [formatDb(state.liveEq1.level), formatDb(state.liveEq2.level)],
     eq1Included: scene.eq1Included !== false,
     eq2Included: scene.eq2Included !== false,
-    expPos: state.expPos,
-    expScreenLabel: expLabel(scene.expScreen ?? DEFAULT_EXP_SCREEN),
-    expMidiLabel: expLabel(scene.expMidi ?? DEFAULT_EXP_MIDI),
-    midiStatus: midiStatusText(),
-    midiLearning: state.midiLearning,
     rideStops: state.grab
       ? rideTargets(scene).map((target) => ({
           key: target.key,
@@ -1154,16 +935,6 @@ function grabValueText(scene: Scene): string {
   if (selected.length === 0) return '0.0 dB'
   const average = selected.reduce((sum, index) => sum + (eq.bands[index] ?? 0), 0) / selected.length
   return formatDb(average)
-}
-
-function midiStatusText(): string {
-  if (state.midiLearning) return 'Move the pedal to learn its CC'
-  if (state.midiGate === 'unsupported') return 'This browser has no MIDI'
-  if (state.midiGate === 'blocked') return 'MIDI permission blocked'
-  if (state.midiGate === 'idle') return `CC ${state.midiCc} · ch ${state.midiChannel} · tap Learn`
-  if (state.midiInputs === 0) return 'No MIDI input connected'
-  const live = state.midiCaught ? 'live' : 'catch'
-  return `CC ${state.midiCc} · ch ${state.midiChannel} · ${live}`
 }
 
 function shortScene(name: string): string {

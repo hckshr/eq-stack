@@ -6,13 +6,13 @@ The pedal opens in **Play**. **Edit** is where the curves live. Hold **Edit** (o
 
 ## Play
 
-The screen shows the preset number and name, the order (`1 → 2` or `2 → 1`), and a live curve for each EQ. A bypassed EQ is dim and marked BYP. SET on a curve means that block is stored in the current preset. A fresh pedal has six empty slots: the screen says `PRESET n` and `Empty`, and stepping onto one changes nothing, so you can land on the slot you want and store into it. Under each curve are **Gain** and **Vol**. There is no loop row on the pedal. Suggested setups live in the Preset guide under the pedal, and nothing there loads until you ask. There are no rotary knobs.
+The screen shows the preset number and name, the order (`1 → 2` or `2 → 1`), and a live curve for each EQ. A bypassed EQ is dim and marked BYP. SET on a curve means that block is stored in the current preset. A fresh pedal has six empty slots: the screen says `PRESET n` and `Empty`, and stepping onto one changes nothing, so you can land on the slot you want and store into it. The enclosure is a wide floor pedal. Along the back edge are three knobs: **EQ 1 Gain**, a larger master **Out**, and **EQ 2 Gain**. A small display under them shows the preset, the order, and both curves. Drag a knob, use the wheel, or the arrow keys; the value shows on the display for a moment. There is no loop row on the pedal. Suggested setups live in the Preset guide under the pedal, and nothing there loads until you ask.
 
-- **Four footswitches, left to right.** 1 toggles EQ 1. 2 toggles EQ 2. 3 swaps the series order. 4 cycles to the next of the six presets. The screen flashes and shows `PRESET n · NAME`.
+- **Four footswitches along the front edge, in a square.** The front row, closest to you, is 1 EQ 1 (left) and 2 EQ 2 (right). Behind them: 3 Swap (left) and 4 Preset (right). Each has an LED above it and a printed name on the case. The screen shows the preset.
 - **Hold 1 and 4** (two fingers, or keys 1 and 4) saves EQ 1 into this preset, or clears it if it was already stored. Cleared means the next time you land on this preset, EQ 1 is left as it is. **Hold 2 and 4** does the same for EQ 2. A tap of one switch still only does that switch. Feedback is `EQ 1 SAVED` or `EQ 1 CLEARED`.
-- **Boost** is the Boost button, or hold B.
+- **Boost** is a footswitch on the front edge, to the right of the square with a wider gap, or hold B. It stays on while you hold, and drops when you let go.
 - **Ride** a band by tapping its curve, or press D. Tap more frequencies to stack a series. − / + moves only those bands. Left and right step the stops (each band, then Lows, Mids, Highs, then a saved set). Esc or D exits. **Keep** stores a series on the preset.
-- **Expression.** The pedal strip and `[` `]` write to the Screen target. MIDI has its own target. **Learn** takes the next CC. MIDI catches after a preset change. Assignments stay on the preset. Older saves still load; both EQs start included.
+- **Out** is the center knob, the only output trim. While Boost is held, the display shows the set level. **Edit** is the small button at the back right.
 
 ## Edit
 
@@ -20,14 +20,14 @@ Hold **Edit** until the button fills, or press E. Tap **Back to Play** or the na
 
 Everything from the workshop is here, still tap-only − / + / = (hold − or + to repeat):
 
-- Seven bands per EQ (100 Hz–6.4 kHz, ±15 dB), gain, and level. Tap a band on the curve to select it. `< PREV` / `NEXT >` walks gain → bands → level. `=` zeros the selected control. **Flatten** zeros the seven bands on the focused EQ.
+- Seven bands per EQ (100 Hz–6.4 kHz, ±15 dB) and gain. Tap a band on the curve to select it. `< PREV` / `NEXT >` walks gain → bands. `=` zeros the selected control. **Flatten** zeros the seven bands on the focused EQ. Per-EQ level stays at 0 dB.
 - Order swap, focus, both-curves view, amp + cab.
 - Save, overwrite (confirm tap), and factory reset (confirm tap).
 - Output level, the hold-boost level and gain, and the custom band sets for this scene.
 
 ## Scenes and loops
 
-A new install has no presets stored. **Save** writes the rig to `localStorage` under `eq-stack.v1`. Anything already saved is kept as-is. The Preset guide lists six suggested setups (Clean Sparkle Boost, Mid-Hump OD, Stacked Lead, Fat Neck Push, Scooped Crunch, Flat Unity) with their bands, gain, and volume. **Load into this slot** copies one into the preset you are on. **Clear** in Edit empties every slot. The test loops (Clean, Blues, Chug, Lead) and record sit in that guide, not on the pedal. Space still starts and stops playback.
+A new install has no presets stored. **Save** writes the rig to `localStorage` under `eq-stack.v1`. Anything already saved is kept as-is, including older files that still mention expression or MIDI. Those fields are ignored. The Preset guide lists five suggested setups (Clean Sparkle Boost, Mid-Hump OD, Stacked Lead, Fat Neck Push, Flat Unity) with their bands and gain. Older saves that stored a per-EQ volume still load; that trim is reset to unity. **Load into this slot** copies one into the preset you are on. **Clear** in Edit empties every slot. The test loops (Clean, Blues, Chug, Lead) and record sit in that guide, not on the pedal. Space still starts and stops playback.
 
 Loops are synthesized in the page (clean chords, blues riff, rock chug, lead lick). **Rec** captures a short mic take and loops it through the pedal. The mic is never connected to the output, so it cannot feed back.
 
@@ -43,7 +43,6 @@ Play:
 | B | Hold for boost |
 | ↑ ↓ | Master output. While riding, cut or boost the selection |
 | ← → | Previous / next loop. While riding, previous / next band or set |
-| [ ] | Expression pedal down / up |
 | 0 | Output to 0. While riding, zero the selection |
 | D | Enter or leave band ride |
 | Space | Play / stop |

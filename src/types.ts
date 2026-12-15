@@ -30,24 +30,6 @@ export const BOOST_GAIN_MAX = 4
 export const DEFAULT_BOOST_LEVEL = 3
 export const DEFAULT_BOOST_GAIN = 1
 
-/** What an expression input writes into. */
-export type ExpTarget = 'off' | 'eq1.gain' | 'eq1.level' | 'eq2.gain' | 'eq2.level' | 'output' | 'bands'
-
-export const EXP_TARGETS: { id: ExpTarget; label: string }[] = [
-  { id: 'off', label: 'Off' },
-  { id: 'eq1.gain', label: 'EQ1 Gain' },
-  { id: 'eq1.level', label: 'EQ1 Vol' },
-  { id: 'eq2.gain', label: 'EQ2 Gain' },
-  { id: 'eq2.level', label: 'EQ2 Vol' },
-  { id: 'output', label: 'Output' },
-  { id: 'bands', label: 'Bands' },
-]
-
-export const DEFAULT_EXP_SCREEN: ExpTarget = 'eq1.level'
-export const DEFAULT_EXP_MIDI: ExpTarget = 'eq1.gain'
-export const DEFAULT_MIDI_CC = 11
-export const DEFAULT_MIDI_CHANNEL = 1
-
 export interface BandSet {
   name: string
   /** Band indexes, 0 = 100 Hz … 6 = 6.4 kHz. */
@@ -61,15 +43,8 @@ export const BUILTIN_SETS: BandSet[] = [
   { name: 'Highs', bands: [5, 6] },
 ]
 
-export function expLabel(target: ExpTarget): string {
-  return EXP_TARGETS.find((item) => item.id === target)?.label ?? 'Off'
-}
-
-export function isExpTarget(value: unknown): value is ExpTarget {
-  return typeof value === 'string' && EXP_TARGETS.some((item) => item.id === value)
-}
 export type LoopId = 'clean' | 'blues' | 'chug' | 'lead'
-export type ParamKind = 'gain' | 'band' | 'level'
+export type ParamKind = 'gain' | 'band'
 
 export interface ParamDef {
   kind: ParamKind
@@ -80,14 +55,16 @@ export interface ParamDef {
 export const PARAMS: ParamDef[] = [
   { kind: 'gain', label: 'GAIN' },
   ...BANDS.map((band, index) => ({ kind: 'band' as const, label: band.label, band: index })),
-  { kind: 'level', label: 'LEVEL' },
 ]
 
 export interface EqState {
   enabled: boolean
   /** Drive into the soft clipper, 0 (clean) to 10 (heavy). */
   gain: number
-  /** Post-EQ output trim in dB, −15 to +15. */
+  /**
+   * Kept so older saves still parse. Always unity (0 dB).
+   * The only output trim is the master Out knob.
+   */
   level: number
   /** Seven band gains in dB, low to high, −15 to +15. */
   bands: number[]
@@ -100,10 +77,6 @@ export interface Scene {
   eq2: EqState
   /** Extra band groups for this scene. Lows, Mids, and Highs are always available. */
   bandSets?: BandSet[]
-  /** On-screen expression pedal target. Older saves omit this. */
-  expScreen?: ExpTarget
-  /** MIDI expression CC target. Older saves omit this. */
-  expMidi?: ExpTarget
   /**
    * When false, recalling this preset leaves EQ 1 as it is.
    * Missing means included, so older saves recall both blocks.
@@ -133,10 +106,6 @@ export interface SavedRig {
   boostLevel: number
   /** Hold-boost drive add, on the same 0–10-style scale as EQ gain, capped lower. */
   boostGain: number
-  /** Learned expression CC, 0–127. Older saves omit this. */
-  midiCc: number
-  /** Learned expression channel, 1–16. */
-  midiChannel: number
   /** Sounding state. Older saves omit this and use the active preset. */
   live?: LiveSound
 }
@@ -177,7 +146,6 @@ export function formatGain(value: number): string {
 
 export function paramValue(eq: EqState, param: ParamDef): string {
   if (param.kind === 'gain') return formatGain(eq.gain)
-  if (param.kind === 'level') return formatDb(eq.level)
   return formatDb(eq.bands[param.band ?? 0] ?? 0)
 }
 
@@ -189,7 +157,7 @@ export function cloneEq(eq: EqState): EqState {
   return {
     enabled: eq.enabled,
     gain: eq.gain,
-    level: eq.level,
+    level: 0,
     bands: [...eq.bands],
   }
 }
@@ -201,8 +169,6 @@ export function cloneScene(scene: Scene): Scene {
     eq1: cloneEq(scene.eq1),
     eq2: cloneEq(scene.eq2),
     bandSets: (scene.bandSets ?? []).map((set) => ({ name: set.name, bands: [...set.bands] })),
-    expScreen: scene.expScreen ?? DEFAULT_EXP_SCREEN,
-    expMidi: scene.expMidi ?? DEFAULT_EXP_MIDI,
     eq1Included: scene.eq1Included !== false,
     eq2Included: scene.eq2Included !== false,
   }

@@ -1,6 +1,6 @@
 import { guideEntries } from './scenes'
 import type { EqState, FocusEq, FootMode, LoopId, Order, UiMode, ViewMode } from './types'
-import { BANDS, formatDb, LOOP_INFO } from './types'
+import { BANDS, LOOP_INFO } from './types'
 import { bandAt, drawPlayCurve, drawViz, playBandAt } from './viz'
 
 /** Release before this and the footswitch taps. Hold past it and boost engages. */
@@ -59,12 +59,6 @@ export interface ViewModel {
   grabLabel: string
   grabValue: string
   eqGainText: [string, string]
-  eqLevelText: [string, string]
-  expPos: number
-  expScreenLabel: string
-  expMidiLabel: string
-  midiStatus: string
-  midiLearning: boolean
   rideStops: { key: string; label: string; on: boolean }[]
   customSets: { name: string }[]
   eq1Included: boolean
@@ -89,10 +83,7 @@ export interface Actions {
   editHint: () => void
   nudgeOutput: (dir: -1 | 1) => void
   resetOutput: () => void
-  nudgeEq: (eq: FocusEq, kind: 'gain' | 'level', dir: -1 | 1) => void
-  setExp: (value: number) => void
-  cycleExp: (which: 'screen' | 'midi') => void
-  learnMidi: () => void
+  nudgeEq: (eq: FocusEq, dir: -1 | 1) => void
   toggleRideBand: (eq: FocusEq, band: number) => void
   rideStop: (key: string) => void
   nudgeRide: (dir: -1 | 1) => void
@@ -124,7 +115,6 @@ export function mount(root: HTMLElement, actions: Actions): View {
   root.innerHTML = SHELL
   const pedal = must<HTMLElement>('pedal')
   const viz = must<HTMLCanvasElement>('viz')
-  const playPanel = must<HTMLElement>('play-panel')
   const editPanel = must<HTMLElement>('edit-panel')
   const playOled = must<HTMLElement>('play-oled')
   const editOled = must<HTMLElement>('edit-oled')
@@ -145,20 +135,10 @@ export function mount(root: HTMLElement, actions: Actions): View {
   const grabTitle = must<HTMLElement>('grab-title')
   const grabValue = must<HTMLElement>('grab-value')
   const rideStops = must<HTMLElement>('ride-stops')
-  const expPedal = must<HTMLElement>('exp-pedal')
-  const expFill = must<HTMLElement>('exp-fill')
-  const expReadout = must<HTMLElement>('exp-readout')
-  const expScreen = must<HTMLButtonElement>('exp-screen')
-  const expMidi = must<HTMLButtonElement>('exp-midi')
-  const midiLearn = must<HTMLButtonElement>('midi-learn')
-  const midiStatus = must<HTMLElement>('midi-status')
   const g1Value = must<HTMLElement>('g1-value')
   const g2Value = must<HTMLElement>('g2-value')
-  const l1Value = must<HTMLElement>('l1-value')
-  const l2Value = must<HTMLElement>('l2-value')
   const setList = must<HTMLElement>('set-list')
   const editHold = must<HTMLButtonElement>('edit-hold')
-  const editLabel = must<HTMLElement>('edit-label')
   const sceneName = must<HTMLElement>('scene-name')
   const scenePos = must<HTMLElement>('scene-pos')
   const status = must<HTMLElement>('status')
@@ -168,7 +148,6 @@ export function mount(root: HTMLElement, actions: Actions): View {
   const viewTag = must<HTMLElement>('view-tag')
   const selLine = must<HTMLElement>('sel-line')
   const roGain = must<HTMLButtonElement>('ro-gain')
-  const roLevel = must<HTMLButtonElement>('ro-level')
   const paramName = must<HTMLElement>('param-name')
   const paramValue = must<HTMLElement>('param-value')
   const focus1 = must<HTMLButtonElement>('focus-1')
@@ -198,6 +177,17 @@ export function mount(root: HTMLElement, actions: Actions): View {
   const outDb = must<HTMLElement>('out-db')
   const playOutDb = must<HTMLElement>('play-out-db')
   const takeBtn = must<HTMLButtonElement>('loop-take')
+  const lcdValue = must<HTMLElement>('lcd-value')
+  let shown: { g1: string; g2: string; out: string } | null = null
+  let lcdTimer = 0
+  function flashLcd(line: string): void {
+    lcdValue.textContent = line
+    lcdValue.hidden = false
+    window.clearTimeout(lcdTimer)
+    lcdTimer = window.setTimeout(() => {
+      lcdValue.hidden = true
+    }, 1100)
+  }
 
   bindTap(must('prev'), () => actions.cycleParam(-1))
   bindTap(must('next'), () => actions.cycleParam(1))
@@ -211,7 +201,6 @@ export function mount(root: HTMLElement, actions: Actions): View {
   bindTap(viewBtn, () => actions.toggleView())
   bindTap(ampBtn, () => actions.toggleAmp())
   bindTap(roGain, () => actions.selectParam(0))
-  bindTap(roLevel, () => actions.selectParam(8))
   bindMomentary(boostHold, () => actions.boostSet(true), () => actions.boostSet(false))
   bindHold(must('master-minus'), () => actions.nudgeOutput(-1))
   bindHold(must('master-plus'), () => actions.nudgeOutput(1))
@@ -230,24 +219,13 @@ export function mount(root: HTMLElement, actions: Actions): View {
   bindTap(must('back-play'), () => actions.setUi('play'))
   bindTap(badge0, () => actions.toggleEq(eqOf(badge0)))
   bindTap(badge1, () => actions.toggleEq(eqOf(badge1)))
-  bindHold(must('out-minus'), () => actions.nudgeOutput(-1))
-  bindHold(must('out-plus'), () => actions.nudgeOutput(1))
-  bindHold(must('g1-minus'), () => actions.nudgeEq(1, 'gain', -1))
-  bindHold(must('g1-plus'), () => actions.nudgeEq(1, 'gain', 1))
-  bindHold(must('l1-minus'), () => actions.nudgeEq(1, 'level', -1))
-  bindHold(must('l1-plus'), () => actions.nudgeEq(1, 'level', 1))
-  bindHold(must('g2-minus'), () => actions.nudgeEq(2, 'gain', -1))
-  bindHold(must('g2-plus'), () => actions.nudgeEq(2, 'gain', 1))
-  bindHold(must('l2-minus'), () => actions.nudgeEq(2, 'level', -1))
-  bindHold(must('l2-plus'), () => actions.nudgeEq(2, 'level', 1))
+  bindKnob(must('g1-knob'), (dir) => actions.nudgeEq(1, dir))
+  bindKnob(must('g2-knob'), (dir) => actions.nudgeEq(2, dir))
+  bindKnob(must('out-knob'), (dir) => actions.nudgeOutput(dir))
   bindHold(must('grab-minus'), () => actions.nudgeRide(-1))
   bindHold(must('grab-plus'), () => actions.nudgeRide(1))
   bindTap(must('grab-exit'), () => actions.exitGrab())
   bindTap(must('grab-keep'), () => actions.keepSet())
-  bindTap(expScreen, () => actions.cycleExp('screen'))
-  bindTap(expMidi, () => actions.cycleExp('midi'))
-  bindTap(midiLearn, () => actions.learnMidi())
-  bindPedal(expPedal, (value) => actions.setExp(value))
   bindCurve(curve1, 1)
   bindCurve(curve2, 2)
   rideStops.addEventListener('click', (event) => {
@@ -333,10 +311,8 @@ export function mount(root: HTMLElement, actions: Actions): View {
     pedal.dataset.boosting = String(next.boosting)
     pedal.dataset.grab = String(next.grab)
     pedal.classList.toggle('is-grab', next.grab)
-    playPanel.hidden = editing
     editPanel.hidden = !editing
 
-    editLabel.textContent = editing ? 'PLAY' : 'HOLD EDIT'
     editHold.setAttribute('aria-label', editing ? 'Back to play' : 'Hold to edit')
     editHold.classList.toggle('is-back', editing)
 
@@ -354,20 +330,18 @@ export function mount(root: HTMLElement, actions: Actions): View {
     heroBase.textContent = `SET ${next.outputBaseText}`
     g1Value.textContent = next.eqGainText[0]
     g2Value.textContent = next.eqGainText[1]
-    l1Value.textContent = next.eqLevelText[0]
-    l2Value.textContent = next.eqLevelText[1]
+    if (shown) {
+      if (shown.g1 !== next.eqGainText[0]) flashLcd(`EQ 1  ${next.eqGainText[0]}`)
+      else if (shown.g2 !== next.eqGainText[1]) flashLcd(`EQ 2  ${next.eqGainText[1]}`)
+      else if (shown.out !== next.outputText) flashLcd(`OUT  ${next.outputText}`)
+    }
+    shown = { g1: next.eqGainText[0], g2: next.eqGainText[1], out: next.outputText }
+    paintKnob(must('g1-knob'), next.eqGainText[0])
+    paintKnob(must('g2-knob'), next.eqGainText[1])
+    paintKnob(must('out-knob'), next.outputText)
     grabBar.hidden = !next.grab
     grabTitle.textContent = next.grabLabel
     grabValue.textContent = next.grabValue
-    expReadout.textContent = `${Math.round(next.expPos * 100)}%`
-    expFill.style.width = `${next.expPos * 100}%`
-    expPedal.setAttribute('aria-valuenow', String(Math.round(next.expPos * 100)))
-    expPedal.setAttribute('aria-valuetext', `${next.expScreenLabel}, ${Math.round(next.expPos * 100)} percent`)
-    expScreen.textContent = `Screen · ${next.expScreenLabel}`
-    expMidi.textContent = `MIDI · ${next.expMidiLabel}`
-    midiLearn.textContent = next.midiLearning ? 'Listening' : 'Learn'
-    midiLearn.classList.toggle('armed', next.midiLearning)
-    midiStatus.textContent = next.midiStatus
     rideStops.innerHTML = next.rideStops
       .map(
         (stop) =>
@@ -394,11 +368,8 @@ export function mount(root: HTMLElement, actions: Actions): View {
     const eq = next.focus === 1 ? next.eq1 : next.eq2
     selLine.textContent = `EQ ${next.focus}  ·  ${next.paramLabel}  ·  ${next.paramValue}`
     roGain.textContent = `GAIN ${eq.gain.toFixed(1)}`
-    roLevel.textContent = `LVL ${signed(eq.level)}`
     roGain.classList.toggle('selected', next.paramIndex === 0)
-    roLevel.classList.toggle('selected', next.paramIndex === 8)
     roGain.setAttribute('aria-pressed', String(next.paramIndex === 0))
-    roLevel.setAttribute('aria-pressed', String(next.paramIndex === 8))
     paramName.textContent = next.paramLabel
     paramValue.textContent = next.paramValue
     focus1.setAttribute('aria-pressed', String(next.focus === 1))
@@ -444,7 +415,6 @@ export function mount(root: HTMLElement, actions: Actions): View {
       if (stomp.held) ui.button.classList.remove('charging')
       ui.button.setAttribute('aria-pressed', String(stomp.lit))
       ui.button.setAttribute('aria-label', stomp.aria)
-      ui.caption.textContent = stomp.caption
       ui.caption.title = stomp.caption
       ui.col.classList.toggle('lit', stomp.lit)
       ui.col.classList.toggle('held', stomp.held)
@@ -573,6 +543,74 @@ function paintCard(root: HTMLElement, stateEl: HTMLElement, which: FocusEq, mode
   root.setAttribute('aria-label', `EQ ${which} ${eq.enabled ? 'on' : 'bypassed'}`)
 }
 
+/** Upward drag and an upward wheel notch raise the value, one existing step at a time. */
+function bindKnob(el: HTMLElement, onStep: (dir: -1 | 1) => void): void {
+  const min = Number(el.getAttribute('aria-valuemin'))
+  const max = Number(el.getAttribute('aria-valuemax'))
+  const steps = Math.max(1, (max - min) / 0.5)
+  const pxPerStep = 150 / steps
+  let acc = 0
+  let lastY = 0
+  el.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    el.setPointerCapture(event.pointerId)
+    lastY = event.clientY
+    acc = 0
+  })
+  el.addEventListener('pointermove', (event) => {
+    if (!el.hasPointerCapture(event.pointerId)) return
+    acc += lastY - event.clientY
+    lastY = event.clientY
+    while (acc >= pxPerStep) {
+      acc -= pxPerStep
+      onStep(1)
+    }
+    while (acc <= -pxPerStep) {
+      acc += pxPerStep
+      onStep(-1)
+    }
+  })
+  let wheel = 0
+  el.addEventListener(
+    'wheel',
+    (event) => {
+      event.preventDefault()
+      event.stopPropagation()
+      wheel += event.deltaY
+      const notch = 40
+      while (wheel >= notch) {
+        wheel -= notch
+        onStep(-1)
+      }
+      while (wheel <= -notch) {
+        wheel += notch
+        onStep(1)
+      }
+    },
+    { passive: false },
+  )
+  el.addEventListener('keydown', (event) => {
+    const up = event.code === 'ArrowUp' || event.code === 'ArrowRight'
+    const down = event.code === 'ArrowDown' || event.code === 'ArrowLeft'
+    if (!up && !down) return
+    event.preventDefault()
+    event.stopPropagation()
+    onStep(up ? 1 : -1)
+  })
+}
+
+function paintKnob(el: HTMLElement, raw: string): void {
+  const value = Number.parseFloat(raw)
+  const min = Number(el.getAttribute('aria-valuemin'))
+  const max = Number(el.getAttribute('aria-valuemax'))
+  const span = max - min
+  const t = !Number.isFinite(value) || span === 0 ? 0 : Math.min(1, Math.max(0, (value - min) / span))
+  el.style.setProperty('--deg', `${(-135 + t * 270).toFixed(2)}deg`)
+  if (Number.isFinite(value)) el.setAttribute('aria-valuenow', value.toFixed(1))
+  el.setAttribute('aria-valuetext', raw)
+}
+
 function bindMomentary(el: HTMLElement, onDown: () => void, onUp: () => void): void {
   let active = false
   const end = () => {
@@ -593,38 +631,6 @@ function bindMomentary(el: HTMLElement, onDown: () => void, onUp: () => void): v
   el.addEventListener('pointerup', end)
   el.addEventListener('pointercancel', end)
   el.addEventListener('lostpointercapture', end)
-}
-
-function bindPedal(el: HTMLElement, onValue: (value: number) => void): void {
-  const apply = (event: PointerEvent) => {
-    const rect = el.getBoundingClientRect()
-    const span = Math.max(1, rect.width)
-    const value = Math.min(1, Math.max(0, (event.clientX - rect.left) / span))
-    onValue(value)
-  }
-  el.addEventListener('pointerdown', (event) => {
-    if (event.button !== 0) return
-    event.preventDefault()
-    el.setPointerCapture(event.pointerId)
-    apply(event)
-  })
-  el.addEventListener('pointermove', (event) => {
-    if (!el.hasPointerCapture(event.pointerId)) return
-    apply(event)
-  })
-  el.addEventListener('keydown', (event) => {
-    if (event.code === 'ArrowLeft' || event.code === 'ArrowDown') {
-      event.preventDefault()
-      event.stopPropagation()
-      const now = Number(el.getAttribute('aria-valuenow') ?? '50')
-      onValue(Math.max(0, (now - 2) / 100))
-    } else if (event.code === 'ArrowRight' || event.code === 'ArrowUp') {
-      event.preventDefault()
-      event.stopPropagation()
-      const now = Number(el.getAttribute('aria-valuenow') ?? '50')
-      onValue(Math.min(1, (now + 2) / 100))
-    }
-  })
 }
 
 function escapeText(value: string): string {
@@ -656,11 +662,6 @@ function paintMeter(cover: HTMLElement, label: HTMLElement, db: number): void {
   const pct = quiet ? 0 : Math.min(1, Math.max(0, (db + 48) / 48))
   cover.style.width = `${(1 - pct) * 100}%`
   label.textContent = quiet ? '—' : `${db.toFixed(1)} dB`
-}
-
-function signed(db: number): string {
-  if (db === 0) return '0.0'
-  return `${db > 0 ? '+' : ''}${db.toFixed(1)}`
 }
 
 function must<T extends HTMLElement>(id: string): T {
@@ -787,6 +788,35 @@ function bindPressHold(el: HTMLElement, opts: PressHoldOptions): void {
   el.addEventListener('lostpointercapture', () => finish(false))
 }
 
+function knobFace(opts: {
+  id: string
+  valueId: string
+  name: string
+  label: string
+  min: number
+  max: number
+  value: string
+  deg: string
+  tone: string
+}): string {
+  return `
+    <div class="knob-col ${opts.tone}">
+      <div class="knob" id="${opts.id}" role="slider" tabindex="0" style="--deg: ${opts.deg}" aria-label="${opts.label}" aria-valuemin="${opts.min}" aria-valuemax="${opts.max}" aria-valuenow="0" aria-orientation="vertical">
+        <span class="knob-scale" aria-hidden="true">
+          <span class="tick t-min"></span>
+          <span class="tick t-mid"></span>
+          <span class="tick t-max"></span>
+        </span>
+        <span class="knob-rotor" aria-hidden="true">
+          <span class="knob-skirt"></span>
+          <span class="knob-cap"><span class="knob-pointer"></span></span>
+        </span>
+      </div>
+      <span class="silk">${opts.name}</span>
+      <span class="sr" id="${opts.valueId}">${opts.value}</span>
+    </div>`
+}
+
 const LOOP_BUTTONS = LOOP_INFO.map(
   (info) =>
     `<button type="button" class="hw loop" id="loop-${info.id}" title="${info.title}" aria-pressed="false">${info.label}</button>`,
@@ -797,18 +827,22 @@ const SHELL = `
   <div class="column">
   <div class="rig">
     <section class="pedal is-play" id="pedal" data-ui="play" aria-label="EQ Stack pedal">
+      <span class="screw corner c1" aria-hidden="true"></span>
+      <span class="screw corner c2" aria-hidden="true"></span>
+      <span class="screw corner c3" aria-hidden="true"></span>
+      <span class="screw corner c4" aria-hidden="true"></span>
+      <span class="jack jack-in" aria-hidden="true"><i>In</i></span>
+      <span class="jack jack-out" aria-hidden="true"><i>Out</i></span>
       <header class="nameplate">
-        <span class="screw" aria-hidden="true"></span>
         <div class="brand">
           <div class="logo">EQ STACK</div>
           <div class="sub">DUAL 7-BAND · SERIES</div>
         </div>
+        <span class="power" id="power" title="Audio engine"></span>
         <button type="button" class="edit-hold" id="edit-hold" aria-label="Hold to edit">
           <span class="edit-fill" aria-hidden="true"></span>
-          <span class="edit-label" id="edit-label">HOLD EDIT</span>
+          <span class="edit-label">Edit</span>
         </button>
-        <span class="power" id="power" title="Audio engine"></span>
-        <span class="screw" aria-hidden="true"></span>
       </header>
 
       <div id="play-panel" class="play-panel">
@@ -822,6 +856,8 @@ const SHELL = `
               </span>
             </div>
             <div class="play-scene" id="play-scene" aria-live="polite"></div>
+            <div class="lcd-value" id="lcd-value" hidden></div>
+            <div class="hero-base" id="hero-base" hidden>SET 0.0 dB</div>
             <div class="curve-row">
               <div class="curve-card is-eq1" id="card-1">
                 <div class="curve-head">
@@ -850,79 +886,68 @@ const SHELL = `
                 <em id="play-out-db">—</em>
               </div>
             </div>
+            <div class="grab-bar" id="grab-bar" hidden>
+              <div class="grab-head">
+                <span id="grab-title">Ride</span>
+                <button type="button" class="hw tiny" id="grab-exit">Exit</button>
+              </div>
+              <div class="ride-stops" id="ride-stops"></div>
+              <div class="mini-row grab-nudge">
+                <button type="button" class="hw tiny" id="grab-minus" aria-label="Cut the riding bands">−</button>
+                <span class="mini-value" id="grab-value">0.0 dB</span>
+                <button type="button" class="hw tiny" id="grab-plus" aria-label="Boost the riding bands">+</button>
+                <button type="button" class="hw tiny" id="grab-keep">Keep</button>
+              </div>
+            </div>
             <div class="flash-wash" aria-hidden="true"></div>
           </div>
         </div>
 
-        <div class="drive-grid">
-          <div class="drive-col">
-            <div class="mini-row">
-              <span>Gain</span>
-              <button type="button" class="hw tiny" id="g1-minus" aria-label="Decrease EQ 1 gain">−</button>
-              <span class="mini-value" id="g1-value">0.0</span>
-              <button type="button" class="hw tiny" id="g1-plus" aria-label="Increase EQ 1 gain">+</button>
-            </div>
-            <div class="mini-row">
-              <span>Vol</span>
-              <button type="button" class="hw tiny" id="l1-minus" aria-label="Decrease EQ 1 volume">−</button>
-              <span class="mini-value" id="l1-value">0.0</span>
-              <button type="button" class="hw tiny" id="l1-plus" aria-label="Increase EQ 1 volume">+</button>
-            </div>
-          </div>
-          <div class="drive-col">
-            <div class="mini-row">
-              <span>Gain</span>
-              <button type="button" class="hw tiny" id="g2-minus" aria-label="Decrease EQ 2 gain">−</button>
-              <span class="mini-value" id="g2-value">0.0</span>
-              <button type="button" class="hw tiny" id="g2-plus" aria-label="Increase EQ 2 gain">+</button>
-            </div>
-            <div class="mini-row">
-              <span>Vol</span>
-              <button type="button" class="hw tiny" id="l2-minus" aria-label="Decrease EQ 2 volume">−</button>
-              <span class="mini-value" id="l2-value">0.0</span>
-              <button type="button" class="hw tiny" id="l2-plus" aria-label="Increase EQ 2 volume">+</button>
-            </div>
+        <div class="face-row">
+          <div class="knob-board">
+            ${knobFace({ id: 'g1-knob', valueId: 'g1-value', name: 'EQ 1<small>Gain</small>', label: 'EQ 1 gain', min: 0, max: 10, value: '0.0', deg: '-135deg', tone: 'is-eq1' })}
+            ${knobFace({ id: 'out-knob', valueId: 'out-value', name: 'Out', label: 'Master output', min: -15, max: 15, value: '0.0 dB', deg: '0deg', tone: 'is-out' })}
+            ${knobFace({ id: 'g2-knob', valueId: 'g2-value', name: 'EQ 2<small>Gain</small>', label: 'EQ 2 gain', min: 0, max: 10, value: '0.0', deg: '-135deg', tone: 'is-eq2' })}
           </div>
         </div>
 
-        <div class="grab-bar" id="grab-bar" hidden>
-          <div class="grab-head">
-            <span id="grab-title">Ride</span>
-            <button type="button" class="hw tiny" id="grab-exit">Exit</button>
-          </div>
-          <div class="ride-stops" id="ride-stops"></div>
-          <div class="mini-row grab-nudge">
-            <button type="button" class="hw tiny" id="grab-minus" aria-label="Cut the riding bands">−</button>
-            <span class="mini-value" id="grab-value">0.0 dB</span>
-            <button type="button" class="hw tiny" id="grab-plus" aria-label="Boost the riding bands">+</button>
-            <button type="button" class="hw tiny" id="grab-keep">Keep</button>
-          </div>
-        </div>
-
-        <div class="exp-box">
-          <div class="exp-line">
-            <span class="exp-kicker">Pedal</span>
-            <span id="exp-readout">50%</span>
-            <button type="button" class="hw tiny" id="out-minus" aria-label="Decrease master output">−</button>
-            <span class="mini-value" id="out-value">0.0 dB</span>
-            <button type="button" class="hw tiny" id="out-plus" aria-label="Increase master output">+</button>
-          </div>
-          <div class="exp-pedal" id="exp-pedal" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-label="Expression pedal. Bracket keys move it.">
-            <div class="exp-fill" id="exp-fill"></div>
-          </div>
-          <div class="exp-assign">
-            <button type="button" class="hw tiny assign" id="exp-screen">Screen · EQ1 Vol</button>
-            <button type="button" class="hw tiny assign" id="exp-midi">MIDI · EQ1 Gain</button>
-            <button type="button" class="hw tiny" id="midi-learn">Learn</button>
-          </div>
-          <div class="midi-status" id="midi-status"></div>
-          <div class="hero-base" id="hero-base" hidden>SET 0.0 dB</div>
-        </div>
       </div>
 
-      <div id="edit-panel" class="edit-panel" hidden>
+      <div class="switch-field">
+        <div class="stomps">
+          ${[2, 3, 0, 1]
+            .map((index) => {
+              const silk = ['EQ 1', 'EQ 2', 'Swap', 'Preset'][index]
+              return `
+            <div class="stomp-col" data-led="${'abcd'[index]}">
+              <span class="foot-led" aria-hidden="true"></span>
+              <button type="button" class="stomp" id="stomp-${index}" data-led="${'abcd'[index]}" aria-keyshortcuts="${index + 1}">
+                <span class="nut" aria-hidden="true"></span>
+                <span class="halo" aria-hidden="true"></span>
+                <span class="cap">${index + 1}</span>
+              </button>
+              <div class="silk stomp-caption" id="stomp-caption-${index}">${silk}</div>
+            </div>`
+            })
+            .join('')}
+        </div>
+        <div class="boost-bay">
+          <div class="stomp-col boost-col">
+            <span class="foot-led" aria-hidden="true"></span>
+            <button type="button" class="stomp boost-hold" id="boost-hold" aria-label="Hold for a momentary boost">
+              <span class="nut" aria-hidden="true"></span>
+              <span class="halo" aria-hidden="true"></span>
+              <span class="cap">B</span>
+            </button>
+            <div class="silk">Boost</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div id="edit-panel" class="edit-panel workshop" hidden>
         <button type="button" class="hw back-play" id="back-play">Back to Play</button>
-        <p class="edit-note">Bands, gain, level, order, scenes, boost, and saved band sets. The loop keeps playing.</p>
+        <p class="edit-note">Bands, gain, order, scenes, boost, and saved band sets. The loop keeps playing.</p>
 
         <div class="oled" id="edit-oled">
           <div class="oled-glass">
@@ -941,7 +966,6 @@ const SHELL = `
             <canvas id="viz" aria-label="Seven band equalizer. Tap a band to select it."></canvas>
             <div class="readouts">
               <button type="button" class="ro" id="ro-gain">GAIN 0.0</button>
-              <button type="button" class="ro" id="ro-level">LVL 0.0</button>
             </div>
             <div class="sel-line" id="sel-line"></div>
             <div class="meters" aria-hidden="true">
@@ -993,7 +1017,7 @@ const SHELL = `
           </div>
           <div class="boost-box">
             <div class="boost-title">Hold boost</div>
-            <p class="boost-note">Hold the Boost button, or hold B. It is no longer on a footswitch.</p>
+            <p class="boost-note">Hold the Boost switch, or hold B. It stays on only while you hold it.</p>
             <div class="tune-row">
               <span class="tune-name">Level</span>
               <button type="button" class="hw" id="boost-lvl-minus" aria-label="Decrease boost level">−</button>
@@ -1022,28 +1046,10 @@ const SHELL = `
         </div>
       </div>
 
-      <div class="stomp-deck">
-        <button type="button" class="hw boost-hold" id="boost-hold" aria-label="Hold for a momentary boost">Boost</button>
-        <div class="stomps">
-          ${[0, 1, 2, 3]
-            .map(
-              (index) => `
-            <div class="stomp-col" data-led="${'abcd'[index]}">
-              <div class="stomp-caption" id="stomp-caption-${index}"></div>
-              <button type="button" class="stomp" id="stomp-${index}" data-led="${'abcd'[index]}" aria-keyshortcuts="${index + 1}">
-                <span class="halo"></span>
-                <span class="cap">${index + 1}</span>
-              </button>
-            </div>`,
-            )
-            .join('')}
-        </div>
-        <p class="hint" id="hint"></p>
-      </div>
-      <p class="keys" id="keys"></p>
-    </section>
   </div>
   <aside class="bench" aria-label="Preset guide">
+    <p class="hint" id="hint"></p>
+    <p class="keys" id="keys"></p>
     <button type="button" class="guide-open" id="guide-open" aria-expanded="false">Preset guide</button>
     <div id="guide" hidden>
       <p class="guide-lead">Suggested setups. Nothing here is on the pedal until you load it into the slot you are on. Then hold 1+4 or 2+4 if you only want one EQ stored.</p>
@@ -1072,7 +1078,7 @@ function guideMarkup(): string {
       const { scene } = entry
       const row = (label: string, eq: EqState) => {
         const bands = BANDS.map((band, bandIndex) => `${band.short} ${signedBand(eq.bands[bandIndex] ?? 0)}`).join(' · ')
-        return `<p><strong>${label}</strong> ${eq.enabled ? 'on' : 'bypassed'} · gain ${eq.gain.toFixed(1)} · vol ${formatDb(eq.level)}<br>${bands}</p>`
+        return `<p><strong>${label}</strong> ${eq.enabled ? 'on' : 'bypassed'} · gain ${eq.gain.toFixed(1)}<br>${bands}</p>`
       }
       return `<article class="guide-card">
         <h2>${escapeText(scene.name)}</h2>

@@ -5,10 +5,6 @@ import {
   BOOST_LEVEL_MIN,
   DEFAULT_BOOST_GAIN,
   DEFAULT_BOOST_LEVEL,
-  DEFAULT_EXP_MIDI,
-  DEFAULT_EXP_SCREEN,
-  DEFAULT_MIDI_CC,
-  DEFAULT_MIDI_CHANNEL,
   DEFAULT_OUTPUT,
   OUTPUT_MAX,
   OUTPUT_MIN,
@@ -16,11 +12,9 @@ import {
   cloneEq,
   cloneScene,
   emptyBands,
-  isExpTarget,
   roundTo,
   type BandSet,
   type EqState,
-  type ExpTarget,
   type LiveSound,
   type SavedRig,
   type Scene,
@@ -28,8 +22,8 @@ import {
 
 const STORAGE_KEY = 'eq-stack.v1'
 
-function eq(enabled: boolean, gain: number, level: number, bands: number[]): EqState {
-  return { enabled, gain, level, bands: [...bands] }
+function eq(enabled: boolean, gain: number, bands: number[]): EqState {
+  return { enabled, gain, level: 0, bands: [...bands] }
 }
 
 /**
@@ -40,38 +34,32 @@ const FACTORY: Scene[] = [
   {
     name: 'Clean Sparkle Boost',
     order: '1>2',
-    eq1: eq(true, 1, 5, [0, 0, -1.5, 0, 2, 4, 3]),
-    eq2: eq(false, 2, 0, [0, 0.5, 1, 2, 1.5, 0.5, 0]),
+    eq1: eq(true, 1, [0, 0, -1.5, 0, 2, 4, 3]),
+    eq2: eq(false, 2, [0, 0.5, 1, 2, 1.5, 0.5, 0]),
   },
   {
     name: 'Mid-Hump OD',
     order: '1>2',
-    eq1: eq(true, 6, 1, [-4, -2, 1.5, 6, 4.5, 1, -2.5]),
-    eq2: eq(true, 2.5, 0, [-1.5, 0, 1, 2.5, 2, 1.5, 0]),
+    eq1: eq(true, 6, [-4, -2, 1.5, 6, 4.5, 1, -2.5]),
+    eq2: eq(true, 2.5, [-1.5, 0, 1, 2.5, 2, 1.5, 0]),
   },
   {
     name: 'Stacked Lead',
     order: '1>2',
-    eq1: eq(true, 7, 1.5, [-3, -1, 2.5, 5, 4, 2, 0]),
-    eq2: eq(true, 5.5, 2.5, [-2, 0, 1.5, 3.5, 4.5, 3, 1]),
+    eq1: eq(true, 7, [-3, -1, 2.5, 5, 4, 2, 0]),
+    eq2: eq(true, 5.5, [-2, 0, 1.5, 3.5, 4.5, 3, 1]),
   },
   {
     name: 'Fat Neck Push',
     order: '2>1',
-    eq1: eq(true, 3.5, 3, [6, 4.5, 2.5, 0.5, 0, -1, -2]),
-    eq2: eq(true, 2, 1.5, [3, 2.5, 1.5, 0, 0.5, 0, -1]),
-  },
-  {
-    name: 'Scooped Crunch',
-    order: '1>2',
-    eq1: eq(true, 6.5, 0, [5, 3, -1.5, -6, -4, 2, 5]),
-    eq2: eq(true, 4, 1.5, [2, 1, -1, -3, -1.5, 3, 4]),
+    eq1: eq(true, 3.5, [6, 4.5, 2.5, 0.5, 0, -1, -2]),
+    eq2: eq(true, 2, [3, 2.5, 1.5, 0, 0.5, 0, -1]),
   },
   {
     name: 'Flat Unity',
     order: '1>2',
-    eq1: eq(true, 0, 0, emptyBands()),
-    eq2: eq(true, 0, 0, emptyBands()),
+    eq1: eq(true, 0, emptyBands()),
+    eq2: eq(true, 0, emptyBands()),
   },
 ]
 
@@ -82,7 +70,7 @@ export function createFactoryScenes(): Scene[] {
 const GUIDE_NOTES: { note: string; how: string }[] = [
   {
     note: 'A bright clean boost. The top end opens the guitar up without turning it into distortion. EQ 2 is bypassed until you want a second, softer push.',
-    how: 'Load it into the slot you are on, then trim Vol on the pedal until it sits in front of the band. Hold 1+4 if you only want EQ 1 stored.',
+    how: 'Load it into the slot you are on, then trim Out until it sits in front of the band. Hold 1+4 if you only want EQ 1 stored.',
   },
   {
     note: 'A mid-hump overdrive. The 800 Hz peak helps a solo cut, and the lows are pulled back so it does not get muddy.',
@@ -95,10 +83,6 @@ const GUIDE_NOTES: { note: string; how: string }[] = [
   {
     note: 'A neck-pickup push with the blocks swapped, so the warmer EQ hits the drive second. Order is 2 → 1.',
     how: 'Use it on a neck pickup. Swap on the pedal if you want to hear the other order before you keep it.',
-  },
-  {
-    note: 'Scooped crunch. Lows and highs are up, the middle is dug out, both blocks on.',
-    how: 'If it disappears in a mix, ease the 800 Hz cut on EQ 1 toward zero and save that block again.',
   },
   {
     note: 'Both blocks on, every band at zero, no drive. A known-flat starting point.',
@@ -126,8 +110,8 @@ export function createEmptyScenes(): Scene[] {
     cloneScene({
       name: 'Empty',
       order: '1>2',
-      eq1: eq(true, 0, 0, emptyBands()),
-      eq2: eq(true, 0, 0, emptyBands()),
+      eq1: eq(true, 0, emptyBands()),
+      eq2: eq(true, 0, emptyBands()),
       eq1Included: false,
       eq2Included: false,
     }),
@@ -139,7 +123,7 @@ export function slotEmpty(scene: Scene): boolean {
 }
 
 export function flatEq(): EqState {
-  return eq(true, 0, 0, emptyBands())
+  return eq(true, 0, emptyBands())
 }
 
 export function scenesFingerprint(scenes: Scene[]): string {
@@ -153,25 +137,19 @@ function normalizeScene(scene: Scene): Scene {
     eq1: {
       enabled: scene.eq1.enabled,
       gain: scene.eq1.gain,
-      level: scene.eq1.level,
+      level: 0,
       bands: [...scene.eq1.bands],
     },
     eq2: {
       enabled: scene.eq2.enabled,
       gain: scene.eq2.gain,
-      level: scene.eq2.level,
+      level: 0,
       bands: [...scene.eq2.bands],
     },
     bandSets: readSets(scene.bandSets),
-    expScreen: readTarget(scene.expScreen, DEFAULT_EXP_SCREEN),
-    expMidi: readTarget(scene.expMidi, DEFAULT_EXP_MIDI),
     eq1Included: scene.eq1Included !== false,
     eq2Included: scene.eq2Included !== false,
   }
-}
-
-function readTarget(value: unknown, fallback: ExpTarget): ExpTarget {
-  return isExpTarget(value) ? value : fallback
 }
 
 function readSets(value: unknown): BandSet[] {
@@ -198,9 +176,6 @@ function isEq(value: unknown): value is EqState {
     typeof eqState.gain === 'number' &&
     eqState.gain >= 0 &&
     eqState.gain <= 10 &&
-    typeof eqState.level === 'number' &&
-    eqState.level >= -15 &&
-    eqState.level <= 15 &&
     Array.isArray(eqState.bands) &&
     eqState.bands.length === 7 &&
     eqState.bands.every((band) => typeof band === 'number' && band >= -15 && band <= 15)
@@ -242,6 +217,7 @@ export function loadRig(): SavedRig | null {
     if (typeof active !== 'number' || active < 0 || active > 5) return null
     if (focus !== 1 && focus !== 2) return null
     if (typeof param !== 'number' || param < 0 || param > 8) return null
+    // Older saves used index 8 for the removed per-EQ level. Land on the last band.
     if (mode !== 'scene' && mode !== 'stomp') return null
     if (view !== 'focus' && view !== 'stack') return null
     if (typeof data.amp !== 'boolean') return null
@@ -249,15 +225,13 @@ export function loadRig(): SavedRig | null {
       scenes,
       active,
       focus,
-      param,
+      param: Math.min(param, 7),
       mode,
       view,
       amp: data.amp,
       output: readScaled(data.output, OUTPUT_MIN, OUTPUT_MAX, DEFAULT_OUTPUT),
       boostLevel: readScaled(data.boostLevel, BOOST_LEVEL_MIN, BOOST_LEVEL_MAX, DEFAULT_BOOST_LEVEL),
       boostGain: readScaled(data.boostGain, BOOST_GAIN_MIN, BOOST_GAIN_MAX, DEFAULT_BOOST_GAIN),
-      midiCc: readInt(data.midiCc, 0, 127, DEFAULT_MIDI_CC),
-      midiChannel: readInt(data.midiChannel, 1, 16, DEFAULT_MIDI_CHANNEL),
       live: readLive(data.live),
     }
   } catch {
@@ -269,11 +243,6 @@ export function loadRig(): SavedRig | null {
 function readScaled(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
   return clamp(roundTo(value, 0.5), min, max)
-}
-
-function readInt(value: unknown, min: number, max: number, fallback: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
-  return clamp(Math.round(value), min, max)
 }
 
 function readLive(value: unknown): LiveSound | undefined {
@@ -298,8 +267,6 @@ export function saveRig(rig: SavedRig): boolean {
       output: rig.output,
       boostLevel: rig.boostLevel,
       boostGain: rig.boostGain,
-      midiCc: rig.midiCc,
-      midiChannel: rig.midiChannel,
       live: rig.live
         ? { eq1: cloneEq(rig.live.eq1), eq2: cloneEq(rig.live.eq2), order: rig.live.order }
         : undefined,

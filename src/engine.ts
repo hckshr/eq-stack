@@ -51,7 +51,7 @@ const MIX_GLIDE = 0.02
  *     → output meter → safety clip → speakers
  *
  * Each EQ is a dry/wet crossfade: drive → asymmetric tanh (4× oversample)
- * → 7 peaking bands → level, or a wire when bypassed. Both orders stay
+ * → 7 peaking bands → unity level, or a wire when bypassed. Both orders stay
  * connected; silent paths sit at gain 0. Scene, stomp, boost, and mode
  * changes only ramp AudioParams, so the test loop is not stopped or
  * reconnected.
@@ -416,7 +416,7 @@ function applyEq(eq: EqBlock, state: EqState, push: number, time: number, instan
   state.bands.forEach((db, index) => {
     setParam(eq.bands[index].gain, db, time, glide)
   })
-  setParam(eq.level.gain, dbToGain(state.level), time, glide)
+  setParam(eq.level.gain, 1, time, glide) // per-EQ trim is fixed at 0 dB
   if (instant || eq.enabled !== state.enabled) {
     eq.enabled = state.enabled
     const mix = instant ? 0 : MIX_GLIDE
